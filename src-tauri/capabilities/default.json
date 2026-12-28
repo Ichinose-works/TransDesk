@@ -1,7 +1,0 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "default",
-  "description": "TransDesk 主窗口的最小权限：事件和拖动窗口。其余操作都走应用自己的命令。",
-  "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-start-dragging"]
-}
