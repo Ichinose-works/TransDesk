@@ -39,6 +39,14 @@ pub enum Action {
     Capture,
 }
 
+/// 截图识字是从哪里点的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureFrom {
+    Hotkey,
+    Tray,
+    Window,
+}
+
 #[derive(Default)]
 struct Binding {
     /// 现在注册着的全局快捷键。
@@ -173,8 +181,8 @@ fn reveal(window: &WebviewWindow) {
 }
 
 /// 截图识字：让人在屏幕上框一块，截好的图留在后端，再通知界面来识别。
-/// from_window 是从主窗口里点的，先把主窗口收起来，免得挡住要截的内容。
-pub fn capture(app: &AppHandle, from_window: bool) {
+/// 从主窗口里点的，先把主窗口收起来，免得挡住要截的内容。
+pub fn capture(app: &AppHandle, from: CaptureFrom) {
     let state = app.state::<DesktopState>();
     if state.capturing.swap(true, Ordering::AcqRel) {
         return;
@@ -182,9 +190,12 @@ pub fn capture(app: &AppHandle, from_window: bool) {
     let app = app.clone();
     thread::spawn(move || {
         let window = app.get_webview_window(MAIN_WINDOW);
+        let from_window = from == CaptureFrom::Window;
         if let (true, Some(window)) = (from_window, &window) {
             let _ = window.hide();
-            // 等窗口淡出的动画放完。
+        }
+        if from != CaptureFrom::Hotkey {
+            // 等窗口或托盘菜单淡出的动画放完，不然残影会拍进去。
             thread::sleep(Duration::from_millis(250));
         }
         let picked = capture::pick();
@@ -192,7 +203,8 @@ pub fn capture(app: &AppHandle, from_window: bool) {
 
         let problem = match picked {
             Ok(Some(image)) => {
-                app.state::<AppState>().set_picture(Some(image));
+                let state = app.state::<AppState>();
+                state.set_picture(state.next_picture(), Some(image));
                 None
             }
             Ok(None) => {
@@ -278,7 +290,7 @@ fn create_tray(app: &AppHandle, name: &str) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             SHOW_MENU_ID => summon(app, false),
-            CAPTURE_MENU_ID => capture(app, false),
+            CAPTURE_MENU_ID => capture(app, CaptureFrom::Tray),
             QUIT_MENU_ID => quit(app),
             _ => {}
         })
@@ -326,7 +338,7 @@ pub fn initialize(app: &AppHandle, settings: &Settings) -> Vec<String> {
                     if !pressed.swap(true, Ordering::AcqRel) {
                         match action {
                             Action::Summon => toggle(app),
-                            Action::Capture => capture(app, false),
+                            Action::Capture => capture(app, CaptureFrom::Hotkey),
                         }
                     }
                 }

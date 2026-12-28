@@ -236,7 +236,7 @@ pub fn copy_text(app: AppHandle, text: String) -> Result<(), String> {
 /// 从主窗口里点的截图。截好以后经 transdesk-capture 事件通知界面。
 #[tauri::command]
 pub fn start_capture(app: AppHandle) {
-    desktop::capture(&app, true);
+    desktop::capture(&app, desktop::CaptureFrom::Window);
 }
 
 /// 打开一张图片，请求体就是文件内容。图片留在后端，等 recognize_image 来读。
@@ -246,8 +246,9 @@ pub async fn open_image(state: State<'_, AppState>, request: Request<'_>) -> Res
         return Err("没有收到图片内容。".into());
     };
     let bytes = bytes.clone();
+    let ticket = state.next_picture();
     let picture = in_background(move || ocr::decode_image(&bytes)).await?;
-    state.set_picture(Some(picture));
+    state.set_picture(ticket, Some(picture));
     Ok(())
 }
 
@@ -255,8 +256,9 @@ pub async fn open_image(state: State<'_, AppState>, request: Request<'_>) -> Res
 #[tauri::command]
 pub async fn rotate_image(state: State<'_, AppState>) -> Result<(), String> {
     let picture = state.picture()?;
+    let ticket = state.next_picture();
     let turned = in_background(move || Ok(imageops::rotate90(&*picture))).await?;
-    state.set_picture(Some(turned));
+    state.set_picture(ticket, Some(turned));
     Ok(())
 }
 
@@ -277,7 +279,7 @@ pub async fn recognize_image(state: State<'_, AppState>, id: String) -> Result<o
 
 #[tauri::command]
 pub fn close_image(state: State<'_, AppState>) {
-    state.set_picture(None);
+    state.set_picture(state.next_picture(), None);
 }
 
 /// 图片处理都是算力活，放到别的线程上做，不占住处理命令的线程。

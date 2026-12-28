@@ -15,7 +15,8 @@ export type OcrTask = { id: number } & (
 type State =
   | { status: "empty" }
   | { status: "reading" }
-  | { status: "done"; seconds: number }
+  /** found 是图上有没有认出字。认出来以后被人删空了，不算没认出。 */
+  | { status: "done"; seconds: number; found: boolean }
   | { status: "failed"; message: string };
 
 interface Props {
@@ -73,7 +74,8 @@ export function OcrPanel(props: Props) {
       const reading = await ocr.read(current.signal);
       if (current.signal.aborted) return;
       setDraft(reading);
-      setState({ status: "done", seconds: Math.round((performance.now() - began) / 100) / 10 });
+      const seconds = Math.round((performance.now() - began) / 100) / 10;
+      setState({ status: "done", seconds, found: reading.lines !== "" });
     } catch (err) {
       if (isAbort(err) || current.signal.aborted) return;
       setState({ status: "failed", message: reason(err) });
@@ -197,7 +199,7 @@ export function OcrPanel(props: Props) {
         </div>
 
         <div className="pane result">
-          {state.status === "done" && text !== "" ? (
+          {state.status === "done" && state.found ? (
             <textarea
               className="ocr-text"
               value={text}

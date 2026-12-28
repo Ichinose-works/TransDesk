@@ -9,7 +9,7 @@ use image::{Rgb, RgbImage};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{COLORREF, E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
             BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
             DeleteObject, DrawTextW, EndPaint, ExcludeClipRect, FillRect, FrameRect, GetDC, GetMonitorInfoW,
@@ -70,11 +70,19 @@ impl Canvas {
             },
             ..Default::default()
         };
+        if width <= 0 || height <= 0 {
+            return Err(E_INVALIDARG.into());
+        }
         let mut pixels: *mut c_void = std::ptr::null_mut();
         // SAFETY: info 和 pixels 在调用期间有效；建好的画布和位图由 Drop 释放。
         unsafe {
-            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut pixels, None, 0)?;
             let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return Err(E_FAIL.into());
+            }
+            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut pixels, None, 0).inspect_err(|_| {
+                let _ = DeleteDC(dc);
+            })?;
             let previous = SelectObject(dc, bitmap.into());
             Ok(Self { dc, bitmap, previous, pixels: pixels.cast(), width, height })
         }
@@ -177,7 +185,8 @@ fn pick_region() -> windows::core::Result<Option<RgbImage>> {
         let _ = SetFocus(Some(window));
 
         let mut message = MSG::default();
-        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+        // 出错时返回 -1，也要停下。
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             DispatchMessageW(&message);
         }
         Ok(overlay.done.get().then(|| crop(&overlay.shot, overlay.selection.get())))
@@ -258,6 +267,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             if area.right - area.left >= MIN_SIDE && area.bottom - area.top >= MIN_SIDE {
                 overlay.done.set(true);
                 close(window, overlay);
+            } else {
+                select(window, overlay, RECT::default());
             }
         }
         // 等松开才关，不然下面的窗口会收到右键松开，弹出它自己的菜单。
@@ -275,7 +286,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_ERASEBKGND => return LRESULT(1),
         // 窗口横跨几块缩放不同的屏幕，不跟着其中一块改大小。
         WM_DPICHANGED => {}
-        WM_DESTROY => PostQuitMessage(0),
+        WM_DESTROY => {
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            PostQuitMessage(0);
+        }
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
     LRESULT(0)
@@ -289,8 +303,12 @@ unsafe fn close(window: HWND, overlay: &Overlay) {
 }
 
 unsafe fn resize(window: HWND, overlay: &Overlay, cursor: POINT) {
-    let Some(anchor) = overlay.anchor.get() else { return };
-    let next = between(anchor, cursor);
+    if let Some(anchor) = overlay.anchor.get() {
+        select(window, overlay, between(anchor, cursor));
+    }
+}
+
+unsafe fn select(window: HWND, overlay: &Overlay, next: RECT) {
     let previous = overlay.selection.replace(next);
     // 只重画变过的那一块。
     let mut dirty = RECT::default();

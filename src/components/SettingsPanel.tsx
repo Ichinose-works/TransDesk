@@ -93,6 +93,8 @@ function ProfileCard(props: {
   const ollama = profile.provider === "ollama";
   const model = useRef(profile.model);
   model.current = profile.model;
+  /** 问到第几次了。换了地址或接口类型、又问了一次，之前那次的答复就不要了。 */
+  const checks = useRef(0);
 
   const changeProvider = (provider: Provider) => {
     const next = presetFor(provider);
@@ -134,7 +136,9 @@ function ProfileCard(props: {
   };
 
   /** 问 Ollama 开着没有、装了什么。不用密钥，所以打开设置就问，不等人点。 */
-  const checkOllama = async (stillWanted: () => boolean) => {
+  const checkOllama = async () => {
+    const check = (checks.current += 1);
+    const stillWanted = () => checks.current === check;
     setLoadingModels(true);
     try {
       const status = await services.ollamaStatus(profile);
@@ -155,11 +159,10 @@ function ProfileCard(props: {
 
   useEffect(() => {
     if (!ollama) return;
-    let alive = true;
     // 地址是一个字一个字打进来的，停下来再问。
-    const timer = window.setTimeout(() => void checkOllama(() => alive), 400);
+    const timer = window.setTimeout(() => void checkOllama(), 400);
     return () => {
-      alive = false;
+      checks.current += 1;
       window.clearTimeout(timer);
       setLoadingModels(false);
     };
@@ -168,7 +171,7 @@ function ProfileCard(props: {
   }, [ollama, profile.baseUrl]);
 
   const refreshModels = async () => {
-    if (ollama) return checkOllama(() => true);
+    if (ollama) return checkOllama();
     setLoadingModels(true);
     setModelNote(null);
     try {

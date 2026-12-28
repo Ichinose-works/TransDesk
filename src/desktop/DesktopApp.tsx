@@ -52,6 +52,7 @@ export default function DesktopApp() {
           const profiles = defaultProfiles();
           next = { ...next, profiles, activeProfileId: profiles[0].id };
           void invoke<SaveResult>("save_settings", { settings: next }).catch(() => undefined);
+          latest.current = next;
           void findOllama(profiles);
         }
         layout.current = next.layout;
@@ -97,14 +98,18 @@ export default function DesktopApp() {
     // 等答复的时候可能已经自己选了。
     if (current.profiles.find((profile) => profile.id === local.id)?.model !== "") return;
     const active = current.profiles.find((profile) => profile.id === current.activeProfileId);
-    change({
-      ...current,
-      profiles: current.profiles.map((profile) => (profile.id === local.id ? { ...profile, model } : profile)),
-      activeProfileId: active?.hasKey ? current.activeProfileId : local.id
-    });
+    change(
+      {
+        ...current,
+        profiles: current.profiles.map((profile) => (profile.id === local.id ? { ...profile, model } : profile)),
+        activeProfileId: active?.hasKey ? current.activeProfileId : local.id
+      },
+      true
+    );
   };
 
-  const change = (next: Settings) => {
+  /** keepNotice：不是用户自己改的设置，启动时的提示还没看到，存好以后别动它。 */
+  const change = (next: Settings, keepNotice = false) => {
     setSettings(next);
     if (next.layout !== layout.current) {
       layout.current = next.layout;
@@ -113,7 +118,9 @@ export default function DesktopApp() {
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
       invoke<SaveResult>("save_settings", { settings: next })
-        .then((result) => setNotice(result.notice))
+        .then((result) => {
+          if (!keepNotice) setNotice(result.notice);
+        })
         .catch((err: unknown) => setNotice(`设置没存上：${String(err)}`));
     }, SAVE_DELAY);
   };
@@ -132,7 +139,7 @@ export default function DesktopApp() {
     <TranslatorWindow
       engine={tauriEngine}
       settings={settings}
-      onSettingsChange={change}
+      onSettingsChange={(next) => change(next)}
       services={services}
       incoming={incoming}
       ocr={tauriOcr}
