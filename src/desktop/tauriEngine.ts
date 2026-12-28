@@ -13,7 +13,7 @@ const aborted = () => new DOMException("Aborted", "AbortError");
  * 调一个后端命令。界面取消时通知后端断开那次请求，
  * 并且不管后端回了什么，都按“已取消”收尾。
  */
-async function call<T>(command: string, args: Record<string, unknown>, signal: AbortSignal): Promise<T> {
+export async function call<T>(command: string, args: Record<string, unknown>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) throw aborted();
   const id = nextId();
   const onAbort = () => {

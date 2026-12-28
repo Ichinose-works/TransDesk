@@ -14,7 +14,8 @@
         "visible": false,
         "resizable": true,
         "decorations": false,
-        "shadow": true
+        "shadow": true,
+        "dragDropEnabled": false
       }
     ]
   }

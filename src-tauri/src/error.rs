@@ -18,6 +18,9 @@ pub enum AppError {
     /// 设置或输入本身有问题，改了就能好。
     #[error("{0}")]
     Input(String),
+    /// 本机识字没做成。
+    #[error("{0}")]
+    Ocr(String),
     /// 模型答了，但答得没法用。
     #[error("{0}")]
     Model(String),
@@ -45,7 +48,9 @@ fn describe_network(error: &reqwest::Error) -> String {
 fn describe_status(status: u16, detail: &str) -> String {
     // Google 的密钥不对时回的是 400，说明里会提到 API key。
     let about_key = status == 400 && detail.to_ascii_lowercase().contains("api key");
+    let too_long = status == 400 && detail.contains("context size");
     let lead = match status {
+        _ if too_long => "原文太长，超过了这次能用的上下文长度",
         _ if about_key => "模型服务不认这把密钥，或者这把密钥没有权限",
         401 | 403 => "模型服务不认这把密钥，或者这把密钥没有权限",
         404 => "接口地址或模型名不对",
@@ -84,6 +89,11 @@ mod tests {
             detail: "API key not valid. Please pass a valid API key.".into(),
         };
         assert!(google_key.to_string().starts_with("模型服务不认这把密钥"));
+        let too_long = AppError::ModelHttp {
+            status: 400,
+            detail: "request (5513 tokens) exceeds the available context size (4096 tokens)".into(),
+        };
+        assert!(too_long.to_string().starts_with("原文太长"));
         let bad_request = AppError::ModelHttp {
             status: 400,
             detail: "Unknown field".into(),

@@ -1,8 +1,12 @@
-//! 桌面上的那些事：托盘、全局快捷键、呼出时带入剪贴板、两种窗口版式。
+//! 桌面上的那些事：托盘、全局快捷键、呼出时带入剪贴板、截图识字、两种窗口版式。
 
-use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
-    Mutex,
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Mutex,
+    },
+    thread,
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -14,30 +18,66 @@ use tauri::{
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 
-use crate::settings::{Layout, Settings};
+use crate::{
+    capture,
+    settings::{Layout, Settings},
+    AppState,
+};
 
 pub const MAIN_WINDOW: &str = "main";
 const SUMMON_EVENT: &str = "transdesk-summon";
+const CAPTURE_EVENT: &str = "transdesk-capture";
 const TRAY_ID: &str = "transdesk-tray";
 const SHOW_MENU_ID: &str = "transdesk-show";
+const CAPTURE_MENU_ID: &str = "transdesk-capture";
 const QUIT_MENU_ID: &str = "transdesk-quit";
 
-pub struct DesktopState {
+/// 全局快捷键能做的事。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Summon,
+    Capture,
+}
+
+#[derive(Default)]
+struct Binding {
     /// 现在注册着的全局快捷键。
-    binding: Mutex<Option<Shortcut>>,
+    shortcut: Mutex<Option<Shortcut>>,
     // 快捷键的回调跑在主线程上，而注册快捷键要等主线程，
     // 所以回调里只读下面这些原子量，不碰上面那把锁。
     active_id: AtomicU32,
     pressed: AtomicBool,
+}
+
+pub struct DesktopState {
+    summon: Binding,
+    capture: Binding,
+    /// 正在框选屏幕。同一时间只能有一次。
+    capturing: AtomicBool,
     paste_on_summon: AtomicBool,
     tray_ready: AtomicBool,
     quitting: AtomicBool,
+}
+
+impl DesktopState {
+    fn binding(&self, action: Action) -> &Binding {
+        match action {
+            Action::Summon => &self.summon,
+            Action::Capture => &self.capture,
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
 struct Summon {
     /// 呼出时带进来的剪贴板文字；没有就是 null。
     text: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct Captured {
+    /// 没截成的原因；截好了就是 null，图片等界面来取。
+    problem: Option<String>,
 }
 
 pub fn parse_hotkey(value: &str) -> Result<Shortcut, String> {
@@ -62,16 +102,27 @@ pub fn parse_hotkey(value: &str) -> Result<Shortcut, String> {
     Ok(shortcut)
 }
 
+/// 照设置注册两个全局快捷键。返回没注册上的原因，都好了就是空的。
+pub fn apply_hotkeys(app: &AppHandle, settings: &Settings) -> Vec<String> {
+    [(Action::Summon, &settings.hotkey), (Action::Capture, &settings.ocr_hotkey)]
+        .into_iter()
+        .filter_map(|(action, value)| apply_hotkey(app, action, value).err())
+        .collect()
+}
+
 /// 换成新的全局快捷键。新的注册不了时，原来那个继续有效。
-pub fn apply_hotkey(app: &AppHandle, value: &str) -> Result<(), String> {
+fn apply_hotkey(app: &AppHandle, action: Action, value: &str) -> Result<(), String> {
     let state = app.state::<DesktopState>();
     let next = parse_hotkey(value)?;
-    let mut binding = state
-        .binding
-        .lock()
-        .map_err(|_| "快捷键状态不可用，重启 TransDesk 再试。".to_owned())?;
+    let own = state.binding(action);
+    let unavailable = |_| "快捷键状态不可用，重启 TransDesk 再试。".to_owned();
+    let mut binding = own.shortcut.lock().map_err(unavailable)?;
     if *binding == Some(next) {
         return Ok(());
+    }
+    let other = if action == Action::Summon { Action::Capture } else { Action::Summon };
+    if state.binding(other).active_id.load(Ordering::Acquire) == next.id() {
+        return Err(format!("快捷键 {value} 已经用在另一个功能上了，换一个组合。"));
     }
     // 插件给的出错信息是一串内部结构，对作者没有用，不往界面上放。
     app.global_shortcut().register(next).map_err(|_| {
@@ -81,7 +132,7 @@ pub fn apply_hotkey(app: &AppHandle, value: &str) -> Result<(), String> {
         let _ = app.global_shortcut().unregister(previous);
     }
     *binding = Some(next);
-    state.active_id.store(next.id(), Ordering::Release);
+    own.active_id.store(next.id(), Ordering::Release);
     Ok(())
 }
 
@@ -109,11 +160,53 @@ pub fn summon(app: &AppHandle, from_hotkey: bool) {
         } else {
             None
         };
-        // 窗口和里面的内容一直留着，这里只是把它显示出来。
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        reveal(&window);
         let _ = window.emit(SUMMON_EVENT, Summon { text });
+    });
+}
+
+/// 窗口和里面的内容一直留着，这里只是把它显示出来。
+fn reveal(window: &WebviewWindow) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+/// 截图识字：让人在屏幕上框一块，截好的图留在后端，再通知界面来识别。
+/// from_window 是从主窗口里点的，先把主窗口收起来，免得挡住要截的内容。
+pub fn capture(app: &AppHandle, from_window: bool) {
+    let state = app.state::<DesktopState>();
+    if state.capturing.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        let window = app.get_webview_window(MAIN_WINDOW);
+        if let (true, Some(window)) = (from_window, &window) {
+            let _ = window.hide();
+            // 等窗口淡出的动画放完。
+            thread::sleep(Duration::from_millis(250));
+        }
+        let picked = capture::pick();
+        app.state::<DesktopState>().capturing.store(false, Ordering::Release);
+
+        let problem = match picked {
+            Ok(Some(image)) => {
+                app.state::<AppState>().set_picture(Some(image));
+                None
+            }
+            Ok(None) => {
+                if let (true, Some(window)) = (from_window, &window) {
+                    reveal(window);
+                }
+                return;
+            }
+            Err(problem) => Some(problem),
+        };
+        if let Some(window) = &window {
+            reveal(window);
+            let _ = window.emit(CAPTURE_EVENT, Captured { problem });
+        }
     });
 }
 
@@ -172,8 +265,9 @@ pub fn apply_layout(window: &WebviewWindow, layout: Layout) -> tauri::Result<()>
 
 fn create_tray(app: &AppHandle, name: &str) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, SHOW_MENU_ID, format!("显示 {name}"), true, None::<&str>)?;
+    let capture_item = MenuItem::with_id(app, CAPTURE_MENU_ID, "截图识字", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, QUIT_MENU_ID, format!("退出 {name}"), true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit_item])?;
+    let menu = Menu::with_items(app, &[&show, &capture_item, &quit_item])?;
     let icon = app
         .default_window_icon()
         .ok_or_else(|| tauri::Error::AssetNotFound("托盘图标".into()))?;
@@ -184,6 +278,7 @@ fn create_tray(app: &AppHandle, name: &str) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             SHOW_MENU_ID => summon(app, false),
+            CAPTURE_MENU_ID => capture(app, false),
             QUIT_MENU_ID => quit(app),
             _ => {}
         })
@@ -217,14 +312,22 @@ pub fn initialize(app: &AppHandle, settings: &Settings) -> Vec<String> {
             let Some(state) = app.try_state::<DesktopState>() else {
                 return;
             };
+            let pressed_action = [Action::Summon, Action::Capture]
+                .into_iter()
+                .find(|action| state.binding(*action).active_id.load(Ordering::Acquire) == shortcut.id());
+            let Some(action) = pressed_action else {
+                return;
+            };
+            let pressed = &state.binding(action).pressed;
             match event.state() {
-                ShortcutState::Released => state.pressed.store(false, Ordering::Release),
+                ShortcutState::Released => pressed.store(false, Ordering::Release),
                 ShortcutState::Pressed => {
                     // 按住不放会连续触发，只认第一下。
-                    if state.active_id.load(Ordering::Acquire) == shortcut.id()
-                        && !state.pressed.swap(true, Ordering::AcqRel)
-                    {
-                        toggle(app);
+                    if !pressed.swap(true, Ordering::AcqRel) {
+                        match action {
+                            Action::Summon => toggle(app),
+                            Action::Capture => capture(app, false),
+                        }
                     }
                 }
             }
@@ -247,9 +350,9 @@ pub fn initialize(app: &AppHandle, settings: &Settings) -> Vec<String> {
     };
 
     app.manage(DesktopState {
-        binding: Mutex::new(None),
-        active_id: AtomicU32::new(0),
-        pressed: AtomicBool::new(false),
+        summon: Binding::default(),
+        capture: Binding::default(),
+        capturing: AtomicBool::new(false),
         paste_on_summon: AtomicBool::new(settings.paste_on_summon),
         tray_ready: AtomicBool::new(tray_ready),
         quitting: AtomicBool::new(false),
@@ -276,9 +379,7 @@ pub fn initialize(app: &AppHandle, settings: &Settings) -> Vec<String> {
     }
 
     if shortcuts_ready {
-        if let Err(problem) = apply_hotkey(app, &settings.hotkey) {
-            problems.push(problem);
-        }
+        problems.extend(apply_hotkeys(app, settings));
     }
     problems
 }

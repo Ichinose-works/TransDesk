@@ -13,6 +13,9 @@ const demoServices: SettingsServices = {
   async deleteKey() {},
   async listModels(profile) {
     return [profile.model || "sample-model", "sample-model-large"];
+  },
+  async ollamaStatus() {
+    return { version: "（样例）", models: [{ name: "sample-model", size: 6e9 }], loaded: [] };
   }
 };
 

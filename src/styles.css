@@ -477,6 +477,11 @@ html.desktop .win {
   font-size: 12.5px;
 }
 
+/* 没有按键提示的，左右留一样宽。 */
+.primary-button.plain {
+  padding-right: 14px;
+}
+
 .link-button {
   display: inline-flex;
   align-items: center;
@@ -970,7 +975,8 @@ html.desktop .win {
   min-width: 0;
 }
 
-.field-row input {
+.field-row input,
+.field-row select {
   flex: 1;
   min-width: 0;
 }
@@ -1005,6 +1011,11 @@ html.desktop .win {
   color: var(--accent);
 }
 
+.field-note .link-button {
+  margin-left: 6px;
+  font-size: inherit;
+}
+
 .field-warning {
   color: var(--warn);
 }
@@ -1033,6 +1044,52 @@ html.desktop .win {
 
 input[type="radio"] {
   accent-color: var(--accent);
+}
+
+/* ---------- 图片转文字 ---------- */
+
+.ocr-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ocr-image {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 18px;
+  overflow: auto;
+}
+
+.ocr-image img {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.ocr-text {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 18px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 15.5px/1.75 var(--font-read);
+  tab-size: 12;
+  resize: none;
+  outline: none;
+}
+
+.ocr-note {
+  margin: 0;
+  padding: 4px 18px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.ocr .status-model svg {
+  vertical-align: -2px;
 }
 
 /* ---------- 划选 ---------- */

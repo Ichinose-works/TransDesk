@@ -7,6 +7,7 @@ import {
   Eraser,
   Languages,
   Rows2,
+  ScanText,
   Settings as SettingsIcon,
   Square,
   X
@@ -16,6 +17,7 @@ import type {
   Entry,
   ModeChoice,
   ModelProfile,
+  OcrService,
   Range,
   Settings,
   SettingsServices,
@@ -25,6 +27,7 @@ import type {
 } from "../types";
 import { EntryCard } from "./EntryCard";
 import { ExplainCard, type ExplainView } from "./ExplainCard";
+import { OcrPanel, type OcrTask } from "./OcrPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { SourceEditor } from "./SourceEditor";
 import { TARGET_OPTIONS, profileLabel } from "./labels";
@@ -90,6 +93,10 @@ interface Props {
   services: SettingsServices;
   /** 快捷键呼出时带进来的文字。id 变了就是新的一次呼出。 */
   incoming: { id: number; text: string } | null;
+  /** 本机识字，只有桌面版有。 */
+  ocr?: OcrService;
+  /** 刚截好一张图。id 变了就是新的一张。problem 是没截成的原因。 */
+  captured?: { id: number; problem: string | null } | null;
   onHide(): void;
   /** 把译文写进剪贴板。 */
   onCopy(text: string): Promise<void>;
@@ -150,6 +157,12 @@ function verdictText(verdict: Verdict, mode: Mode): string {
   return verdict.note ? `${verdict.note}，按规则当${name}` : `按规则当${name}`;
 }
 
+/** 剪贴板或拖动里带的图片文件。复制表格时文字和图片会一起给，那时按文字粘贴。 */
+function imageFiles(data: DataTransfer | null): File[] {
+  if (!data || data.types.includes("text/plain")) return [];
+  return [...data.files];
+}
+
 const seconds = (from: number) => Math.round((performance.now() - from) / 100) / 10;
 
 export function TranslatorWindow(props: Props) {
@@ -159,6 +172,8 @@ export function TranslatorWindow(props: Props) {
     onSettingsChange,
     services,
     incoming,
+    ocr,
+    captured,
     onHide,
     onCopy,
     desktop,
@@ -175,6 +190,7 @@ export function TranslatorWindow(props: Props) {
   const [back, setBack] = useState<Snapshot | null>(null);
   const [choice, setChoice] = useState<ModeChoice>("auto");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [ocrTask, setOcrTask] = useState<OcrTask | null>(null);
   const [copied, setCopied] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -199,15 +215,64 @@ export function TranslatorWindow(props: Props) {
 
   useEffect(() => abortAll, []);
 
-  // 桌面版：窗口被叫到前面时，如果焦点不在任何控件上，就放进输入框，可以直接打字。
+  const openOcr = (task: { from: "nowhere" } | { from: "capture"; problem: string | null } | { from: "files"; files: File[] }) => {
+    setSettingsOpen(false);
+    setOcrTask((prev) => ({ ...task, id: (prev?.id ?? 0) + 1 }));
+  };
+
+  const closeOcr = () => {
+    setOcrTask(null);
+    void ocr?.close();
+  };
+
+  const capturedId = captured?.id;
   useEffect(() => {
-    if (!desktop) return;
+    if (captured) openOcr({ from: "capture", problem: captured.problem });
+    // 只在截好新的一张时触发。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [capturedId]);
+
+  // 图片粘贴或拖到窗口的任何地方都直接拿去认字。
+  useEffect(() => {
+    if (!ocr) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const files = imageFiles(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openOcr({ from: "files", files });
+    };
+    const holdsFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
+    // 不拦下来的话，网页会自己跳去打开那个文件。
+    const onDragOver = (event: DragEvent) => {
+      if (holdsFiles(event)) event.preventDefault();
+    };
+    const onDrop = (event: DragEvent) => {
+      if (!holdsFiles(event)) return;
+      event.preventDefault();
+      const files = [...(event.dataTransfer?.files ?? [])];
+      if (files.length > 0) openOcr({ from: "files", files });
+    };
+    document.addEventListener("paste", onPaste, true);
+    document.addEventListener("dragover", onDragOver);
+    document.addEventListener("drop", onDrop);
+    return () => {
+      document.removeEventListener("paste", onPaste, true);
+      document.removeEventListener("dragover", onDragOver);
+      document.removeEventListener("drop", onDrop);
+    };
+  }, [ocr]);
+
+  // 桌面版：窗口被叫到前面时，如果焦点不在任何控件上，就放进输入框，可以直接打字。
+  const covered = settingsOpen || ocrTask !== null;
+  useEffect(() => {
+    if (!desktop || covered) return;
     const onFocus = () => {
       if (document.activeElement === document.body) inputRef.current?.focus();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [desktop]);
+  }, [desktop, covered]);
 
   /** 定下这次按词条还是整段处理。规则拿不准、又开了决策模型时才去问它。 */
   const resolveMode = async (
@@ -314,6 +379,7 @@ export function TranslatorWindow(props: Props) {
   useEffect(() => {
     if (!incoming) return;
     setSettingsOpen(false);
+    if (ocrTask) closeOcr();
     inputRef.current?.focus();
     const now = latest.current;
     // 剪贴板里还是上次那段，而且结果还在，就不重复请求。
@@ -542,6 +608,17 @@ export function TranslatorWindow(props: Props) {
           TransDesk
         </span>
         <div className="win-actions">
+          {ocr && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="图片转文字"
+              title={`图片转文字（截图 ${settings.ocrHotkey}）`}
+              onClick={() => openOcr({ from: "nowhere" })}
+            >
+              <ScanText size={16} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className="icon-button"
@@ -766,6 +843,24 @@ export function TranslatorWindow(props: Props) {
         <span className="status-model">{usedModel ? profileLabel(usedModel) : "没有模型服务"}</span>
         <span className="status-text">{statusText}</span>
       </footer>
+
+      {ocr && ocrTask && (
+        <OcrPanel
+          ocr={ocr}
+          task={ocrTask}
+          settings={settings}
+          onSettingsChange={onSettingsChange}
+          onFiles={(files) => openOcr({ from: "files", files })}
+          onCopy={onCopy}
+          onTranslate={(recognized) => {
+            closeOcr();
+            setChoice("auto");
+            setText(recognized);
+            void start(recognized, { choice: "auto" });
+          }}
+          onClose={closeOcr}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsPanel

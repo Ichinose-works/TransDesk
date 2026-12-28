@@ -1,8 +1,8 @@
 /** 译成哪种语言。auto：外文译成中文，中文译成英文。 */
 export type TargetLang = "auto" | "zh" | "en" | "ja";
 
-/** 模型服务走哪种接口。compatible 是 OpenAI 兼容接口，Ollama、LM Studio 和多数中转服务都用它。 */
-export type Provider = "openai" | "google" | "anthropic" | "compatible";
+/** 模型服务走哪种接口。ollama 是它自己的接口；compatible 是 OpenAI 兼容接口，LM Studio 和多数中转服务用它。 */
+export type Provider = "openai" | "google" | "anthropic" | "ollama" | "compatible";
 
 /** 思考强度。default 是不传这个参数，跟随模型自己的默认。 */
 export type Effort = "default" | "none" | "low" | "medium" | "high";
@@ -23,6 +23,10 @@ export interface ModelProfile {
   effort: Effort;
   /** 可选：一个含 base_url 和 api_key 的 JSON 文件。填了就从它读地址和密钥。 */
   connectionFile: string;
+  /** 只对 Ollama 有用：用完以后模型在显存里留多久。空着跟随 Ollama 的设置。 */
+  keepAlive: string;
+  /** 只对 Ollama 有用：上下文长度，0 是按原文长短自动定。 */
+  context: number;
   /** 密钥本身不进前端状态，界面只知道有没有存。 */
   hasKey: boolean;
 }
@@ -47,6 +51,9 @@ export interface Settings {
   hotkey: string;
   layout: Layout;
   decision: DecisionSettings;
+  ocrHotkey: string;
+  /** 识字结果里，把因为排版折开的行接成段。 */
+  ocrMergeLines: boolean;
 }
 
 export interface Range {
@@ -139,4 +146,33 @@ export interface SettingsServices {
   saveKey(profileId: string, key: string): Promise<void>;
   deleteKey(profileId: string): Promise<void>;
   listModels(profile: ModelProfile): Promise<string[]>;
+  ollamaStatus(profile: ModelProfile): Promise<OllamaStatus>;
+}
+
+export interface OllamaStatus {
+  version: string;
+  /** 装好的模型，大小是字节。 */
+  models: { name: string; size: number }[];
+  /** 正加载着的模型。vram 比 size 小，说明有一部分在内存里跑。 */
+  loaded: { name: string; size: number; vram: number; context: number }[];
+}
+
+/** 从图上认出来的文字。 */
+export interface OcrReading {
+  /** 照图上的换行来。 */
+  lines: string;
+  /** 把因为排版折开的行接成段。 */
+  paragraphs: string;
+}
+
+/** 本机识字。图片留在后端，一次只有一张。Demo 里没有。 */
+export interface OcrService {
+  /** 让用户在屏幕上框一块。截好以后另有事件通知，见 DesktopApp。 */
+  capture(): Promise<void>;
+  open(file: File): Promise<void>;
+  /** 顺时针转 90 度。 */
+  rotate(): Promise<void>;
+  preview(): Promise<Blob>;
+  read(signal: AbortSignal): Promise<OcrReading>;
+  close(): Promise<void>;
 }

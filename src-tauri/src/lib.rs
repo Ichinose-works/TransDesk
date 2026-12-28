@@ -1,8 +1,10 @@
+mod capture;
 mod commands;
 mod desktop;
 mod error;
 #[cfg(test)]
 mod live_tests;
+mod ocr;
 mod parse;
 mod prompts;
 mod providers;
@@ -10,8 +12,14 @@ mod secrets;
 mod settings;
 mod sse;
 
-use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
+use image::RgbImage;
 use reqwest::Client;
 use tauri::Manager;
 use tokio::sync::watch;
@@ -32,6 +40,9 @@ pub struct AppState {
     startup: Mutex<Startup>,
     /// 正在进行的请求，按界面给的 id 记着，用来取消。
     active: Mutex<HashMap<String, watch::Sender<bool>>>,
+    ocr: Arc<ocr::Reader>,
+    /// 正在识字的那张图。只放在内存里，界面关掉识字面板就丢掉。
+    picture: Mutex<Option<Arc<RgbImage>>>,
 }
 
 /// 一次正在进行的请求。用完自动从登记表里划掉。
@@ -67,6 +78,17 @@ impl AppState {
             id: id.to_owned(),
             cancel,
         }
+    }
+
+    fn set_picture(&self, picture: Option<RgbImage>) {
+        if let Ok(mut current) = self.picture.lock() {
+            *current = picture.map(Arc::new);
+        }
+    }
+
+    fn picture(&self) -> Result<Arc<RgbImage>, String> {
+        let current = self.picture.lock().ok().and_then(|picture| picture.clone());
+        current.ok_or_else(|| "图片已经不在了，重新截图或打开一次。".to_owned())
     }
 
     fn cancel(&self, id: &str) {
@@ -108,6 +130,8 @@ pub fn run() {
                     notice: None,
                 }),
                 active: Mutex::new(HashMap::new()),
+                ocr: Arc::new(ocr::Reader::new(app.path().resource_dir()?.join("ocr"))),
+                picture: Mutex::new(None),
             });
 
             let mut problems: Vec<String> = loaded.problem.into_iter().collect();
@@ -125,6 +149,7 @@ pub fn run() {
             commands::set_profile_key,
             commands::delete_profile_key,
             commands::list_models,
+            commands::ollama_status,
             commands::translate,
             commands::lookup,
             commands::explain,
@@ -133,6 +158,12 @@ pub fn run() {
             commands::hide_window,
             commands::set_layout,
             commands::copy_text,
+            commands::start_capture,
+            commands::open_image,
+            commands::rotate_image,
+            commands::image_preview,
+            commands::recognize_image,
+            commands::close_image,
         ])
         .run(tauri::generate_context!())
         .expect("TransDesk 启动失败");
@@ -153,6 +184,8 @@ mod tests {
                 notice: None,
             }),
             active: Mutex::new(HashMap::new()),
+            ocr: Arc::new(ocr::Reader::new(PathBuf::new())),
+            picture: Mutex::new(None),
         }
     }
 
