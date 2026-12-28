@@ -1,0 +1,508 @@
+//! 四种模型接口。每种接口各管两件事：请求怎么拼、流式事件怎么读。
+//! 发请求、读流、取消、出错这些共同的部分都在这个文件里。
+
+pub mod anthropic;
+pub mod compat;
+pub mod decisions;
+pub mod google;
+pub mod openai;
+
+use std::{fs, time::Duration};
+
+use reqwest::{Client, RequestBuilder};
+use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::{
+    error::{AppError, AppResult},
+    prompts::Prompt,
+    secrets,
+    settings::{Effort, Profile, Provider},
+    sse::{SseEvent, SseParser},
+};
+
+/// 一次请求要用到的连接信息，密钥已经取好。
+#[derive(Debug, Clone)]
+pub struct Connection {
+    pub provider: Provider,
+    pub base_url: String,
+    pub model: String,
+    pub effort: Effort,
+    pub key: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Outcome {
+    pub text: String,
+    /// 模型输出到了长度上限。
+    pub truncated: bool,
+}
+
+/// 从一个流式事件里读出来的东西。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    Text(String),
+    Done,
+    Truncated,
+    /// 模型或服务拒绝回答，带着原因（可能为空）。
+    Refused(String),
+    Failed(String),
+}
+
+/// 把界面给的服务设置变成可以发请求的连接：地址收拾干净，密钥从凭据库或连接文件里取。
+pub fn resolve(profile: &Profile, service: &str) -> AppResult<Connection> {
+    let (base_url, key) = if profile.connection_file.trim().is_empty() {
+        (
+            profile.base_url.clone(),
+            secrets::get(service, &profile.id)?,
+        )
+    } else {
+        read_connection_file(&profile.connection_file)?
+    };
+    let base_url = base_url.trim().trim_end_matches('/').to_owned();
+    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+        return Err(AppError::Input(
+            "接口地址要以 http:// 或 https:// 开头。".into(),
+        ));
+    }
+    let model = profile.model.trim().to_owned();
+    Ok(Connection {
+        provider: profile.provider,
+        base_url,
+        model,
+        effort: profile.effort,
+        key: key
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
+    })
+}
+
+/// 连接文件是一个 JSON，里面有 base_url 和 api_key。文件内容不进任何出错信息。
+fn read_connection_file(path: &str) -> AppResult<(String, Option<String>)> {
+    let path = expand_env(path.trim());
+    let raw = fs::read_to_string(&path)
+        .map_err(|error| AppError::Input(format!("读不了连接文件 {path}：{error}")))?;
+    let value: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|_| AppError::Input(format!("连接文件 {path} 不是合法的 JSON。")))?;
+    let field = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|name| value.get(*name).and_then(Value::as_str))
+            .map(str::to_owned)
+    };
+    let base_url = field(["base_url", "baseUrl"])
+        .ok_or_else(|| AppError::Input(format!("连接文件 {path} 里没有 base_url。")))?;
+    Ok((base_url, field(["api_key", "apiKey"])))
+}
+
+/// 把路径里 %LOCALAPPDATA% 这样的写法换成环境变量的值；认不出的原样留着。
+pub fn expand_env(path: &str) -> String {
+    let mut out = String::new();
+    let mut rest = path;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else { break };
+        let name = &after[..end];
+        match std::env::var(name) {
+            Ok(value) if !name.is_empty() => {
+                out.push_str(&rest[..start]);
+                out.push_str(&value);
+            }
+            _ => out.push_str(&rest[..start + end + 2]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub(crate) fn require_key(connection: &Connection) -> AppResult<&str> {
+    connection
+        .key
+        .as_deref()
+        .ok_or_else(|| AppError::Input("这个服务还没有填密钥，到设置里填上再试。".into()))
+}
+
+pub(crate) fn require_model(connection: &Connection) -> AppResult<&str> {
+    if connection.model.is_empty() {
+        return Err(AppError::Input(
+            "这个服务还没有填模型名，到设置里填上，或者点“刷新列表”选一个。".into(),
+        ));
+    }
+    Ok(&connection.model)
+}
+
+/// 等到这次请求被取消。发送端没了（请求已经收尾）就一直等下去。
+pub(crate) async fn cancelled(cancel: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancel.borrow() {
+            return;
+        }
+        if cancel.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// 从出错的响应体里取出一句能看的话，最多 300 个字。
+pub(crate) fn error_detail(body: &str) -> String {
+    let message = serde_json::from_str::<Value>(body).ok().and_then(|value| {
+        let error = value.get("error").unwrap_or(&value);
+        error
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| error.as_str())
+            .map(str::to_owned)
+    });
+    let detail = message.unwrap_or_else(|| body.trim().to_owned());
+    let mut short: String = detail.chars().take(300).collect();
+    if detail.chars().count() > 300 {
+        short.push('…');
+    }
+    short
+}
+
+pub(crate) async fn failure(response: reqwest::Response) -> AppError {
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    AppError::ModelHttp {
+        status,
+        detail: error_detail(&body),
+    }
+}
+
+fn request(http: &Client, connection: &Connection, prompt: &Prompt) -> AppResult<RequestBuilder> {
+    match connection.provider {
+        Provider::Openai => openai::request(http, connection, prompt),
+        Provider::Google => google::request(http, connection, prompt),
+        Provider::Anthropic => anthropic::request(http, connection, prompt),
+        Provider::Compatible => compat::request(http, connection, prompt),
+    }
+}
+
+fn decode(provider: Provider, event: &SseEvent) -> Vec<Step> {
+    match provider {
+        Provider::Openai => openai::decode(event),
+        Provider::Google => google::decode(event),
+        Provider::Anthropic => anthropic::decode(event),
+        Provider::Compatible => compat::decode(event),
+    }
+}
+
+/// 把一批流式事件的结果并进这次请求的状态里。
+#[derive(Default)]
+struct Progress {
+    text: String,
+    truncated: bool,
+    refused: Option<String>,
+}
+
+impl Progress {
+    fn apply(&mut self, steps: Vec<Step>, on_text: &mut impl FnMut(&str)) -> AppResult<()> {
+        for step in steps {
+            match step {
+                Step::Text(piece) => {
+                    on_text(&piece);
+                    self.text.push_str(&piece);
+                }
+                Step::Done => {}
+                Step::Truncated => self.truncated = true,
+                Step::Refused(reason) => self.refused = Some(reason),
+                Step::Failed(message) => {
+                    return Err(AppError::Model(format!("模型服务中途报错：{message}")))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> AppResult<Outcome> {
+        if let Some(reason) = self.refused {
+            return Err(AppError::Model(if reason.is_empty() {
+                "模型拒绝了这次请求。".into()
+            } else {
+                format!("模型拒绝了这次请求：{reason}")
+            }));
+        }
+        if self.text.trim().is_empty() {
+            return Err(AppError::Model(if self.truncated {
+                "模型把输出额度都用在思考上了，没有写出内容。把思考强度调低再试。".into()
+            } else {
+                "模型没有返回内容。".into()
+            }));
+        }
+        Ok(Outcome {
+            text: self.text,
+            truncated: self.truncated,
+        })
+    }
+}
+
+/// 向模型发一次请求，边收边把文字交给 on_text，最后返回完整的文字。
+pub async fn stream_text(
+    http: &Client,
+    connection: &Connection,
+    prompt: &Prompt,
+    mut on_text: impl FnMut(&str),
+    cancel: &mut watch::Receiver<bool>,
+) -> AppResult<Outcome> {
+    let request = request(http, connection, prompt)?;
+    let mut response = tokio::select! {
+        response = request.send() => response?,
+        _ = cancelled(cancel) => return Err(AppError::Cancelled),
+    };
+    if !response.status().is_success() {
+        return Err(failure(response).await);
+    }
+
+    let mut parser = SseParser::default();
+    let mut progress = Progress::default();
+    loop {
+        let chunk = tokio::select! {
+            chunk = response.chunk() => chunk?,
+            _ = cancelled(cancel) => return Err(AppError::Cancelled),
+        };
+        let Some(chunk) = chunk else { break };
+        for event in parser.push(&chunk) {
+            progress.apply(decode(connection.provider, &event), &mut on_text)?;
+        }
+    }
+    if let Some(event) = parser.finish() {
+        progress.apply(decode(connection.provider, &event), &mut on_text)?;
+    }
+    progress.finish()
+}
+
+/// 向服务要一份可用模型的列表。
+pub async fn list_models(http: &Client, connection: &Connection) -> AppResult<Vec<String>> {
+    let url = format!("{}/models", connection.base_url);
+    let request = match connection.provider {
+        Provider::Openai => http.get(&url).bearer_auth(require_key(connection)?),
+        Provider::Compatible => match &connection.key {
+            Some(key) => http.get(&url).bearer_auth(key),
+            None => http.get(&url),
+        },
+        Provider::Google => http
+            .get(&url)
+            .query(&[("pageSize", "1000")])
+            .header("x-goog-api-key", require_key(connection)?),
+        Provider::Anthropic => http
+            .get(&url)
+            .query(&[("limit", "1000")])
+            .header("x-api-key", require_key(connection)?)
+            .header("anthropic-version", anthropic::VERSION),
+    };
+    let response = request.timeout(Duration::from_secs(20)).send().await?;
+    if !response.status().is_success() {
+        return Err(failure(response).await);
+    }
+    let value: Value = response.json().await?;
+    Ok(model_ids(connection.provider, &value))
+}
+
+fn model_ids(provider: Provider, value: &Value) -> Vec<String> {
+    let names = |list: &str, field: &str| -> Vec<String> {
+        value
+            .get(list)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get(field).and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    match provider {
+        Provider::Google => value
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| {
+                        // 只留能生成文字的模型，嵌入模型之类的不要。
+                        item.get("supportedGenerationMethods")
+                            .and_then(Value::as_array)
+                            .is_none_or(|methods| methods.iter().any(|m| m == "generateContent"))
+                    })
+                    .filter_map(|item| item.get("name").and_then(Value::as_str))
+                    .map(|name| name.trim_start_matches("models/").to_owned())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        // Anthropic 按新旧排好了，保持原样。
+        Provider::Anthropic => names("data", "id"),
+        Provider::Openai | Provider::Compatible => {
+            let mut ids = names("data", "id");
+            ids.sort();
+            ids
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub fn connection(provider: Provider, model: &str, effort: Effort) -> Connection {
+        let base_url = match provider {
+            Provider::Openai => "https://api.openai.com/v1",
+            Provider::Google => "https://generativelanguage.googleapis.com/v1beta",
+            Provider::Anthropic => "https://api.anthropic.com/v1",
+            Provider::Compatible => "http://127.0.0.1:11434/v1",
+        };
+        Connection {
+            provider,
+            base_url: base_url.into(),
+            model: model.into(),
+            effort,
+            key: Some("test-key".into()),
+        }
+    }
+
+    pub fn prompt(json: bool) -> Prompt {
+        Prompt {
+            system: "SYSTEM".into(),
+            user: "USER".into(),
+            json,
+        }
+    }
+
+    pub fn event(data: &str) -> SseEvent {
+        SseEvent {
+            event: None,
+            data: data.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn env_variables_in_paths_are_expanded() {
+        std::env::set_var("TRANSDESK_TEST_DIR", r"C:\Data");
+        assert_eq!(
+            expand_env(r"%TRANSDESK_TEST_DIR%\LocalModel\client.json"),
+            r"C:\Data\LocalModel\client.json"
+        );
+        assert_eq!(expand_env(r"C:\plain\path.json"), r"C:\plain\path.json");
+        assert_eq!(
+            expand_env(r"%TRANSDESK_NO_SUCH_VAR%\x"),
+            r"%TRANSDESK_NO_SUCH_VAR%\x"
+        );
+        assert_eq!(expand_env("50% done"), "50% done");
+    }
+
+    #[test]
+    fn connection_file_supplies_address_and_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("client.json");
+        fs::write(
+            &path,
+            "\u{feff}{\"base_url\": \"http://192.0.2.10:11434/v1/\", \"api_key\": \" secret \"}",
+        )
+        .unwrap();
+        let profile = Profile {
+            id: "ollama".into(),
+            provider: Provider::Compatible,
+            base_url: "http://ignored".into(),
+            model: " qwen3.5:4b ".into(),
+            connection_file: path.to_string_lossy().into_owned(),
+            ..Profile::default()
+        };
+        let connection = resolve(&profile, "transdesk-test").unwrap();
+        assert_eq!(connection.base_url, "http://192.0.2.10:11434/v1");
+        assert_eq!(connection.key.as_deref(), Some("secret"));
+        assert_eq!(connection.model, "qwen3.5:4b");
+    }
+
+    #[test]
+    fn connection_file_errors_never_quote_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("client.json");
+        fs::write(&path, "{\"api_key\": \"super-secret\"").unwrap();
+        let profile = Profile {
+            connection_file: path.to_string_lossy().into_owned(),
+            ..Profile::default()
+        };
+        let message = resolve(&profile, "transdesk-test").unwrap_err().to_string();
+        assert!(message.contains("不是合法的 JSON"));
+        assert!(!message.contains("super-secret"));
+    }
+
+    #[test]
+    fn address_must_be_http() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("client.json");
+        fs::write(&path, "{\"base_url\": \"ftp://example\"}").unwrap();
+        let profile = Profile {
+            connection_file: path.to_string_lossy().into_owned(),
+            ..Profile::default()
+        };
+        assert!(resolve(&profile, "transdesk-test").is_err());
+    }
+
+    #[test]
+    fn error_detail_prefers_the_service_message() {
+        assert_eq!(
+            error_detail(r#"{"error": {"message": "model not found", "type": "x"}}"#),
+            "model not found"
+        );
+        assert_eq!(error_detail(r#"{"error": "unauthorized"}"#), "unauthorized");
+        assert_eq!(error_detail("  plain text  "), "plain text");
+        assert_eq!(error_detail(&"长".repeat(400)).chars().count(), 301);
+    }
+
+    #[test]
+    fn progress_reports_refusals_and_empty_answers() {
+        let mut sink = |_: &str| {};
+        let mut refused = Progress::default();
+        refused
+            .apply(vec![Step::Text("partial".into()), Step::Refused("cyber".into())], &mut sink)
+            .unwrap();
+        assert!(refused.finish().unwrap_err().to_string().contains("cyber"));
+
+        let mut empty = Progress::default();
+        empty.apply(vec![Step::Truncated, Step::Done], &mut sink).unwrap();
+        assert!(empty.finish().unwrap_err().to_string().contains("思考强度"));
+
+        let mut failed = Progress::default();
+        assert!(failed.apply(vec![Step::Failed("overloaded".into())], &mut sink).is_err());
+    }
+
+    #[test]
+    fn progress_collects_text_and_remembers_truncation() {
+        let mut seen = String::new();
+        let mut progress = Progress::default();
+        progress
+            .apply(
+                vec![Step::Text("你".into()), Step::Text("好".into()), Step::Truncated],
+                &mut |piece: &str| seen.push_str(piece),
+            )
+            .unwrap();
+        let outcome = progress.finish().unwrap();
+        assert_eq!((outcome.text.as_str(), outcome.truncated), ("你好", true));
+        assert_eq!(seen, "你好");
+    }
+
+    #[test]
+    fn model_lists_are_read_per_provider() {
+        let openai = json!({"data": [{"id": "gpt-b"}, {"id": "gpt-a"}]});
+        assert_eq!(model_ids(Provider::Openai, &openai), ["gpt-a", "gpt-b"]);
+
+        let google = json!({"models": [
+            {"name": "models/gemini-x", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/embed-y", "supportedGenerationMethods": ["embedContent"]},
+            {"name": "models/gemini-z"}
+        ]});
+        assert_eq!(model_ids(Provider::Google, &google), ["gemini-x", "gemini-z"]);
+
+        let anthropic = json!({"data": [{"id": "claude-b"}, {"id": "claude-a"}]});
+        assert_eq!(model_ids(Provider::Anthropic, &anthropic), ["claude-b", "claude-a"]);
+    }
+}

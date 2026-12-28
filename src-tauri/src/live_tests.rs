@@ -1,0 +1,112 @@
+//! 连真实模型服务的测试，平时不跑。要跑的时候给一个连接文件（含 base_url 和 api_key 的 JSON）：
+//!
+//! ```text
+//! $env:TRANSDESK_LIVE_CONNECTION_FILE = "$env:LOCALAPPDATA\LocalModel\client.json"
+//! $env:TRANSDESK_LIVE_MODEL = "qwen3.5:4b"   # 可选
+//! cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture live_
+//! ```
+//!
+//! 走的是和应用一样的路：读连接文件、拼请求、读流、解析结果。密钥不会打印出来。
+
+use reqwest::Client;
+use tokio::sync::watch;
+
+use crate::{
+    parse, prompts,
+    providers::{self, Connection},
+    settings::{Effort, Profile, Provider},
+};
+
+const SOURCE: &str = "The board voted to table the proposal until the new figures come in.";
+
+fn connection() -> Connection {
+    let file = std::env::var("TRANSDESK_LIVE_CONNECTION_FILE")
+        .expect("先设置 TRANSDESK_LIVE_CONNECTION_FILE");
+    let profile = Profile {
+        id: "live-test".into(),
+        name: "live".into(),
+        provider: Provider::Compatible,
+        model: std::env::var("TRANSDESK_LIVE_MODEL").unwrap_or_else(|_| "qwen3.5:4b".into()),
+        effort: Effort::None,
+        connection_file: file,
+        ..Profile::default()
+    };
+    providers::resolve(&profile, "transdesk-live-test").expect("连接文件读不出来")
+}
+
+async fn ask(connection: &Connection, prompt: &prompts::Prompt) -> (providers::Outcome, usize) {
+    let (_keep, mut cancel) = watch::channel(false);
+    let mut pieces = 0;
+    let outcome = providers::stream_text(&Client::new(), connection, prompt, |_| pieces += 1, &mut cancel)
+        .await
+        .expect("请求失败");
+    (outcome, pieces)
+}
+
+#[tokio::test]
+#[ignore = "要连真实的模型服务"]
+async fn live_lists_models_and_finds_the_one_under_test() {
+    let connection = connection();
+    let models = providers::list_models(&Client::new(), &connection)
+        .await
+        .expect("拿不到模型列表");
+    println!("模型列表：{models:?}");
+    assert!(models.contains(&connection.model), "列表里没有 {}", connection.model);
+}
+
+#[tokio::test]
+#[ignore = "要连真实的模型服务"]
+async fn live_translation_streams_in_pieces() {
+    let connection = connection();
+    let (outcome, pieces) = ask(&connection, &prompts::translate(SOURCE, "auto")).await;
+    println!("译文（分 {pieces} 块到达）：{}", outcome.text);
+    assert!(pieces > 1, "应该是分块流出来的");
+    assert!(!outcome.truncated);
+    assert!(
+        outcome.text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+        "英文原文按自动方向应该译成中文"
+    );
+    assert!(!outcome.text.contains("<text>"), "译文里不该带着标签");
+}
+
+#[tokio::test]
+#[ignore = "要连真实的模型服务"]
+async fn live_lookup_returns_an_entry_with_several_senses() {
+    let connection = connection();
+    let (outcome, _) = ask(&connection, &prompts::lookup("table", "auto")).await;
+    let entry = parse::entry(&outcome.text, "table", outcome.truncated).expect("词条解析失败");
+    println!("{}", serde_json::to_string_pretty(&entry).unwrap());
+    assert!(entry.senses.len() >= 2, "table 至少该有两个义项");
+    assert!(entry.senses.iter().any(|sense| sense.example.is_some()), "至少有一个例句");
+}
+
+#[tokio::test]
+#[ignore = "要连真实的模型服务"]
+async fn live_explanation_reads_the_span_in_context() {
+    let connection = connection();
+    let translation = "董事会投票决定搁置这项提案，等新的数据出来再说。";
+    let start = SOURCE.find("table").unwrap();
+    let (prompt, selected) = prompts::explain(SOURCE, start, start + 5, translation).unwrap();
+    let (outcome, _) = ask(&connection, &prompt).await;
+    let found = parse::explanation(&outcome.text, &selected, translation, outcome.truncated)
+        .expect("解释解析失败");
+    println!("{}", serde_json::to_string_pretty(&found).unwrap());
+    assert_eq!(found.selected, "table");
+    assert!(!found.meaning.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "要连真实的模型服务"]
+async fn live_cancel_stops_a_request_in_flight() {
+    let connection = connection();
+    let (stop, mut cancel) = watch::channel(false);
+    let prompt = prompts::translate(&SOURCE.repeat(40), "auto");
+    let client = Client::new();
+    let request = providers::stream_text(&client, &connection, &prompt, |_| {}, &mut cancel);
+    let trigger = async {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        stop.send(true).unwrap();
+    };
+    let (result, ()) = tokio::join!(request, trigger);
+    assert!(matches!(result, Err(crate::error::AppError::Cancelled)), "取消后应该立刻收尾");
+}
