@@ -13,7 +13,7 @@ use crate::{error::AppResult, secrets};
 
 pub const FILE_NAME: &str = "settings.json";
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+X";
-pub const DEFAULT_OCR_HOTKEY: &str = "Ctrl+Alt+D";
+pub const DEFAULT_OCR_HOTKEY: &str = "Ctrl+Alt+Shift+X";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -81,7 +81,10 @@ pub struct Settings {
     pub active_profile_id: String,
     pub target: String,
     pub auto_explain: bool,
+    /// 三个来源各有一个开关：粘贴或放进图片、呼出时带入、截图。关着的只填进原文框，不请求模型。
     pub translate_on_paste: bool,
+    pub translate_on_summon: bool,
+    pub translate_on_capture: bool,
     pub paste_on_summon: bool,
     pub hotkey: String,
     pub layout: Layout,
@@ -100,6 +103,8 @@ impl Default for Settings {
             target: "auto".into(),
             auto_explain: false,
             translate_on_paste: false,
+            translate_on_summon: true,
+            translate_on_capture: true,
             paste_on_summon: true,
             hotkey: DEFAULT_HOTKEY.into(),
             layout: Layout::Wide,
@@ -242,6 +247,8 @@ mod tests {
         assert!(!settings.auto_explain, "划选直接解释默认关");
         assert!(!settings.translate_on_paste, "粘贴后直接翻译默认关");
         assert!(settings.paste_on_summon);
+        assert!(settings.translate_on_summon && settings.translate_on_capture);
+        assert_eq!(settings.ocr_hotkey, "Ctrl+Alt+Shift+X");
         assert_eq!(settings.hotkey, "Ctrl+Alt+X");
         assert_eq!(settings.layout, Layout::Wide);
         assert!(!settings.decision.enabled);

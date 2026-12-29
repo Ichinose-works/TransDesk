@@ -252,6 +252,18 @@ pub async fn open_image(state: State<'_, AppState>, request: Request<'_>) -> Res
     Ok(())
 }
 
+/// 剪贴板里的图。界面收到 transdesk-clipboard-image 以后来取。
+#[tauri::command]
+pub async fn open_clipboard_image(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let ticket = state.next_picture();
+    let picture = in_background(move || {
+        desktop::clipboard_image(&app).ok_or_else(|| AppError::Input("剪贴板里的图片读不出来，重新复制一次。".into()))
+    })
+    .await?;
+    state.set_picture(ticket, Some(picture));
+    Ok(())
+}
+
 /// 顺时针转 90 度。
 #[tauri::command]
 pub async fn rotate_image(state: State<'_, AppState>) -> Result<(), String> {

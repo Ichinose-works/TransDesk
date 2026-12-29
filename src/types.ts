@@ -44,9 +44,13 @@ export interface Settings {
   target: TargetLang;
   /** 在原文里划选后直接解释；关掉则划选后要点一下按钮。 */
   autoExplain: boolean;
-  /** 在输入框里粘贴后直接翻译；关掉则粘贴后按 Enter 才翻译。 */
+  /** 粘贴文字，或者粘贴、拖入、打开图片后直接翻译；关掉则按 Enter 才翻译。 */
   translateOnPaste: boolean;
-  /** 快捷键呼出时带入剪贴板内容并直接翻译。 */
+  /** 呼出带入剪贴板内容后直接翻译。 */
+  translateOnSummon: boolean;
+  /** 截图认完字后直接翻译。 */
+  translateOnCapture: boolean;
+  /** 快捷键呼出时带入剪贴板里的文字或图片。 */
   pasteOnSummon: boolean;
   hotkey: string;
   layout: Layout;
@@ -170,6 +174,7 @@ export interface OcrService {
   /** 让用户在屏幕上框一块。截好以后另有事件通知，见 DesktopApp。 */
   capture(): Promise<void>;
   open(file: File): Promise<void>;
+  openClipboard(): Promise<void>;
   /** 顺时针转 90 度。 */
   rotate(): Promise<void>;
   preview(): Promise<Blob>;

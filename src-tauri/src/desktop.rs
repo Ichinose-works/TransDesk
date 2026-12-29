@@ -1,6 +1,7 @@
-//! 桌面上的那些事：托盘、全局快捷键、呼出时带入剪贴板、截图识字、两种窗口版式。
+//! 桌面上的那些事：托盘、全局快捷键、呼出时带入剪贴板、截图翻译、两种窗口版式。
 
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         Mutex,
@@ -9,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use image::RgbImage;
 use serde::Serialize;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -19,13 +21,15 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::{
-    capture,
+    capture::{self, Picked},
+    ocr,
     settings::{Layout, Settings},
-    AppState,
+    toast, AppState,
 };
 
 pub const MAIN_WINDOW: &str = "main";
 const SUMMON_EVENT: &str = "transdesk-summon";
+const CLIPBOARD_IMAGE_EVENT: &str = "transdesk-clipboard-image";
 const CAPTURE_EVENT: &str = "transdesk-capture";
 const TRAY_ID: &str = "transdesk-tray";
 const SHOW_MENU_ID: &str = "transdesk-show";
@@ -39,7 +43,7 @@ pub enum Action {
     Capture,
 }
 
-/// 截图识字是从哪里点的。
+/// 截图翻译是从哪里点的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureFrom {
     Hotkey,
@@ -80,6 +84,12 @@ impl DesktopState {
 struct Summon {
     /// 呼出时带进来的剪贴板文字；没有就是 null。
     text: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct ClipboardImage {
+    /// 同一张图每次都一样，界面据此认出还是上次那张。
+    fingerprint: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -150,7 +160,13 @@ pub fn set_paste_on_summon(app: &AppHandle, enabled: bool) {
         .store(enabled, Ordering::Release);
 }
 
-/// 把窗口叫到前面。from_hotkey 时按设置带入剪贴板里的文字。
+/// 剪贴板里的图。没有图，或者读不出来，就是 None。
+pub fn clipboard_image(app: &AppHandle) -> Option<RgbImage> {
+    let image = app.clipboard().read_image().ok()?;
+    ocr::from_rgba(image.width(), image.height(), image.rgba().to_vec())
+}
+
+/// 把窗口叫到前面。from_hotkey 时按设置带入剪贴板里的文字或图片。
 pub fn summon(app: &AppHandle, from_hotkey: bool) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -158,7 +174,8 @@ pub fn summon(app: &AppHandle, from_hotkey: bool) {
             return;
         };
         let state = handle.state::<DesktopState>();
-        let text = if from_hotkey && state.paste_on_summon.load(Ordering::Acquire) {
+        let bring_in = from_hotkey && state.paste_on_summon.load(Ordering::Acquire);
+        let text = if bring_in {
             // 剪贴板里不是文字时读不出来，当作没有。
             handle
                 .clipboard()
@@ -169,7 +186,19 @@ pub fn summon(app: &AppHandle, from_hotkey: bool) {
             None
         };
         reveal(&window);
+        let look_for_image = bring_in && text.is_none();
         let _ = window.emit(SUMMON_EVENT, Summon { text });
+        if look_for_image {
+            // 大图要读一会儿，不耽误窗口出来。
+            thread::spawn(move || {
+                let Some(image) = clipboard_image(&handle) else { return };
+                let mut hasher = DefaultHasher::new();
+                image.dimensions().hash(&mut hasher);
+                image.as_raw().hash(&mut hasher);
+                let fingerprint = format!("{:016x}", hasher.finish());
+                let _ = window.emit(CLIPBOARD_IMAGE_EVENT, ClipboardImage { fingerprint });
+            });
+        }
     });
 }
 
@@ -180,7 +209,8 @@ fn reveal(window: &WebviewWindow) {
     let _ = window.set_focus();
 }
 
-/// 截图识字：让人在屏幕上框一块，截好的图留在后端，再通知界面来识别。
+/// 截图翻译：让人在屏幕上框一块，截好的图留在后端，再通知界面来识别。
+/// 框的时候按着 Shift，就在这里认完直接复制，不打开窗口。
 /// 从主窗口里点的，先把主窗口收起来，免得挡住要截的内容。
 pub fn capture(app: &AppHandle, from: CaptureFrom) {
     let state = app.state::<DesktopState>();
@@ -202,7 +232,14 @@ pub fn capture(app: &AppHandle, from: CaptureFrom) {
         app.state::<DesktopState>().capturing.store(false, Ordering::Release);
 
         let problem = match picked {
-            Ok(Some(image)) => {
+            Ok(Some(Picked { image, text_only: true })) => {
+                if let (true, Some(window)) = (from_window, &window) {
+                    reveal(window);
+                }
+                toast::show(copy_text_in(&app, &image));
+                return;
+            }
+            Ok(Some(Picked { image, .. })) => {
                 let state = app.state::<AppState>();
                 state.set_picture(state.next_picture(), Some(image));
                 None
@@ -220,6 +257,41 @@ pub fn capture(app: &AppHandle, from: CaptureFrom) {
             let _ = window.emit(CAPTURE_EVENT, Captured { problem });
         }
     });
+}
+
+/// 认出图上的文字，放进剪贴板。返回要告诉用户的话。
+fn copy_text_in(app: &AppHandle, image: &RgbImage) -> String {
+    // 整屏大小的要认一两秒，先说一声。
+    if image.len() > 3 * 1_000_000 {
+        toast::show("正在识别…");
+    }
+    let state = app.state::<AppState>();
+    let merge_lines = state.settings().map_or(true, |settings| settings.ocr_merge_lines);
+    let reading = match state.ocr.engine().and_then(|engine| engine.read(image, &|| false)) {
+        Ok(reading) => reading,
+        Err(error) => return error.to_string(),
+    };
+    let text = if merge_lines { reading.paragraphs } else { reading.lines };
+    if text.is_empty() {
+        return "图上没有认出文字".into();
+    }
+    let copied = copied_message(&text);
+    match app.clipboard().write_text(text) {
+        Ok(()) => copied,
+        Err(error) => format!("没能写进剪贴板：{error}"),
+    }
+}
+
+/// 带上开头几个字，一眼就能看出认得对不对。
+fn copied_message(text: &str) -> String {
+    const SHOWN: usize = 20;
+    let count = text.chars().filter(|c| !c.is_whitespace()).count();
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut start: String = line.chars().take(SHOWN).collect();
+    if line.chars().count() > SHOWN {
+        start.push('…');
+    }
+    format!("已复制 {count} 个字符：{start}")
 }
 
 /// 快捷键：窗口在前面就收回托盘，否则呼出。
@@ -277,7 +349,7 @@ pub fn apply_layout(window: &WebviewWindow, layout: Layout) -> tauri::Result<()>
 
 fn create_tray(app: &AppHandle, name: &str) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, SHOW_MENU_ID, format!("显示 {name}"), true, None::<&str>)?;
-    let capture_item = MenuItem::with_id(app, CAPTURE_MENU_ID, "截图识字", true, None::<&str>)?;
+    let capture_item = MenuItem::with_id(app, CAPTURE_MENU_ID, "截图翻译", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, QUIT_MENU_ID, format!("退出 {name}"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &capture_item, &quit_item])?;
     let icon = app
@@ -413,6 +485,13 @@ mod tests {
         assert!(parse_hotkey("").is_err());
         assert!(parse_hotkey("Ctrl+Alt").is_err());
         assert!(parse_hotkey("Ctrl+Alt+NoSuchKey").is_err());
+    }
+
+    #[test]
+    fn the_copied_message_stays_on_one_short_line() {
+        assert_eq!(copied_message("品名\t数量\n托盘\t3"), "已复制 7 个字符：品名 数量 托盘 3");
+        let long = copied_message(&"字".repeat(500));
+        assert!(long.starts_with("已复制 500 个字符") && long.chars().count() < 40);
     }
 
     #[test]

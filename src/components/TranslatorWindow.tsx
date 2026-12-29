@@ -4,10 +4,11 @@ import {
   Check,
   Columns2,
   Copy,
+  Crop,
   Eraser,
+  ImageUp,
   Languages,
   Rows2,
-  ScanText,
   Settings as SettingsIcon,
   Square,
   X
@@ -27,9 +28,10 @@ import type {
 } from "../types";
 import { EntryCard } from "./EntryCard";
 import { ExplainCard, type ExplainView } from "./ExplainCard";
-import { OcrPanel, type OcrTask } from "./OcrPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { SourceEditor } from "./SourceEditor";
+import { SourceImageBar } from "./SourceImageBar";
+import { useSourceImage } from "./useSourceImage";
 import { TARGET_OPTIONS, profileLabel } from "./labels";
 
 type Mode = "entry" | "translate";
@@ -95,8 +97,8 @@ interface Props {
   incoming: { id: number; text: string } | null;
   /** 本机识字，只有桌面版有。 */
   ocr?: OcrService;
-  /** 刚截好一张图。id 变了就是新的一张。problem 是没截成的原因。 */
-  captured?: { id: number; problem: string | null } | null;
+  /** 从窗口外面来的图：刚截的，或者呼出时剪贴板里的。id 变了就是新的一次。 */
+  picture?: IncomingPicture | null;
   onHide(): void;
   /** 把译文写进剪贴板。 */
   onCopy(text: string): Promise<void>;
@@ -109,6 +111,12 @@ interface Props {
   /** Demo 专用：这个错误是不是「没有样例」。 */
   isDemoGap?: (err: unknown) => boolean;
 }
+
+/** 图本身在后端。problem 是没截成的原因。 */
+export type IncomingPicture = { id: number } & (
+  | { from: "capture"; problem: string | null }
+  | { from: "clipboard"; fingerprint: string }
+);
 
 /** 带入的内容超过这么多字就不直接翻译，等作者确认。 */
 const AUTO_RUN_LIMIT = 8000;
@@ -173,7 +181,7 @@ export function TranslatorWindow(props: Props) {
     services,
     incoming,
     ocr,
-    captured,
+    picture,
     onHide,
     onCopy,
     desktop,
@@ -190,12 +198,12 @@ export function TranslatorWindow(props: Props) {
   const [back, setBack] = useState<Snapshot | null>(null);
   const [choice, setChoice] = useState<ModeChoice>("auto");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [ocrTask, setOcrTask] = useState<OcrTask | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"source" | "output" | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const runCtrl = useRef<AbortController | null>(null);
   const explainCtrl = useRef<AbortController | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
 
   const model: ModelProfile | undefined =
     settings.profiles.find((profile) => profile.id === settings.activeProfileId) ?? settings.profiles[0];
@@ -215,64 +223,15 @@ export function TranslatorWindow(props: Props) {
 
   useEffect(() => abortAll, []);
 
-  const openOcr = (task: { from: "nowhere" } | { from: "capture"; problem: string | null } | { from: "files"; files: File[] }) => {
-    setSettingsOpen(false);
-    setOcrTask((prev) => ({ ...task, id: (prev?.id ?? 0) + 1 }));
-  };
-
-  const closeOcr = () => {
-    setOcrTask(null);
-    void ocr?.close();
-  };
-
-  const capturedId = captured?.id;
-  useEffect(() => {
-    if (captured) openOcr({ from: "capture", problem: captured.problem });
-    // 只在截好新的一张时触发。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [capturedId]);
-
-  // 图片粘贴或拖到窗口的任何地方都直接拿去认字。
-  useEffect(() => {
-    if (!ocr) return;
-    const onPaste = (event: ClipboardEvent) => {
-      const files = imageFiles(event.clipboardData);
-      if (files.length === 0) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openOcr({ from: "files", files });
-    };
-    const holdsFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
-    // 不拦下来的话，网页会自己跳去打开那个文件。
-    const onDragOver = (event: DragEvent) => {
-      if (holdsFiles(event)) event.preventDefault();
-    };
-    const onDrop = (event: DragEvent) => {
-      if (!holdsFiles(event)) return;
-      event.preventDefault();
-      const files = [...(event.dataTransfer?.files ?? [])];
-      if (files.length > 0) openOcr({ from: "files", files });
-    };
-    document.addEventListener("paste", onPaste, true);
-    document.addEventListener("dragover", onDragOver);
-    document.addEventListener("drop", onDrop);
-    return () => {
-      document.removeEventListener("paste", onPaste, true);
-      document.removeEventListener("dragover", onDragOver);
-      document.removeEventListener("drop", onDrop);
-    };
-  }, [ocr]);
-
   // 桌面版：窗口被叫到前面时，如果焦点不在任何控件上，就放进输入框，可以直接打字。
-  const covered = settingsOpen || ocrTask !== null;
   useEffect(() => {
-    if (!desktop || covered) return;
+    if (!desktop || settingsOpen) return;
     const onFocus = () => {
       if (document.activeElement === document.body) inputRef.current?.focus();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [desktop, covered]);
+  }, [desktop, settingsOpen]);
 
   /** 定下这次按词条还是整段处理。规则拿不准、又开了决策模型时才去问它。 */
   const resolveMode = async (
@@ -307,12 +266,14 @@ export function TranslatorWindow(props: Props) {
   };
 
   const start = async (raw: string, options: StartOptions = {}) => {
+    // 从词条里另起了一次，不再回到图上的那段。
+    if (back && !options.returnTo) source.drop();
     abortAll();
     setStale(false);
     setExplain(null);
     setPending(null);
     setBack(options.returnTo ?? null);
-    setCopied(false);
+    setCopied(null);
 
     if (!raw.trim()) {
       setRun({ kind: "idle" });
@@ -375,30 +336,115 @@ export function TranslatorWindow(props: Props) {
   const latest = useRef({ start, text, run, stale });
   latest.current = { start, text, run, stale };
 
+  /** 停下手上的，右边清空，等着按 Enter。 */
+  const rest = (note?: string) => {
+    abortAll();
+    setStale(false);
+    setExplain(null);
+    setPending(null);
+    setBack(null);
+    setRun({ kind: "idle", note });
+  };
+
+  /** 原文框换成带进来的内容，再看要不要直接翻译。 */
+  const bringIn = (value: string, translate: boolean) => {
+    setChoice("auto");
+    setText(value);
+    if (!translate) rest();
+    else if (value.length > AUTO_RUN_LIMIT) {
+      rest(`带入的内容有 ${value.length} 个字，比较长。确认要翻译就按 Enter。`);
+    } else void latest.current.start(value, { choice: "auto" });
+  };
+
+  const source = useSourceImage(ocr, (reading, options) => {
+    bringIn(settings.ocrMergeLines ? reading.paragraphs : reading.lines, options.translate);
+    inputRef.current?.focus();
+  });
+  const { image } = source;
+
+  /** 粘贴、拖入或打开的图片。 */
+  const openImages = (files: File[]) => {
+    if (!ocr || files.length === 0) return;
+    setSettingsOpen(false);
+    void source.read(() => ocr.open(files[0]), {
+      translate: settings.translateOnPaste,
+      note: files.length > 1 ? `一次认一张，先认了“${files[0].name}”。` : undefined
+    });
+  };
+
   const incomingId = incoming?.id;
   useEffect(() => {
     if (!incoming) return;
     setSettingsOpen(false);
-    if (ocrTask) closeOcr();
     inputRef.current?.focus();
     const now = latest.current;
     // 剪贴板里还是上次那段，而且结果还在，就不重复请求。
     if (incoming.text === now.text && now.run.kind !== "idle" && now.run.kind !== "failed" && !now.stale) return;
-    setChoice("auto");
-    setText(incoming.text);
-    if (incoming.text.length > AUTO_RUN_LIMIT) {
-      abortAll();
-      setStale(false);
-      setExplain(null);
-      setPending(null);
-      setBack(null);
-      setRun({ kind: "idle", note: `带入的内容有 ${incoming.text.length} 个字，比较长。确认要翻译就按 Enter。` });
-      return;
-    }
-    void now.start(incoming.text, { choice: "auto" });
+    source.drop();
+    bringIn(incoming.text, settings.translateOnSummon);
     // 只在新的一次呼出时触发。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingId]);
+
+  const pictureId = picture?.id;
+  useEffect(() => {
+    if (!ocr || !picture) return;
+    setSettingsOpen(false);
+    if (picture.from === "clipboard") {
+      const { fingerprint } = picture;
+      // 剪贴板里还是上次那张，就不重来。
+      if (image?.options.fingerprint === fingerprint) return;
+      void source.read(ocr.openClipboard, { translate: settings.translateOnSummon, fingerprint });
+      return;
+    }
+    const { problem } = picture;
+    void source.read(problem === null ? null : () => Promise.reject(problem), {
+      translate: settings.translateOnCapture
+    });
+    // 只在来了新的一张时触发。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pictureId]);
+
+  // 图片粘贴或拖到窗口的任何地方都算。
+  const openLatest = useRef(openImages);
+  openLatest.current = openImages;
+  useEffect(() => {
+    if (!ocr) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const files = imageFiles(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openLatest.current(files);
+    };
+    const holdsFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
+    // 不拦下来的话，网页会自己跳去打开那个文件。
+    const onDragOver = (event: DragEvent) => {
+      if (holdsFiles(event)) event.preventDefault();
+    };
+    const onDrop = (event: DragEvent) => {
+      if (!holdsFiles(event)) return;
+      event.preventDefault();
+      openLatest.current([...(event.dataTransfer?.files ?? [])]);
+    };
+    document.addEventListener("paste", onPaste, true);
+    document.addEventListener("dragover", onDragOver);
+    document.addEventListener("drop", onDrop);
+    return () => {
+      document.removeEventListener("paste", onPaste, true);
+      document.removeEventListener("dragover", onDragOver);
+      document.removeEventListener("drop", onDrop);
+    };
+  }, [ocr]);
+
+  /** 换一种换行。改过的字留在原来那一份里。 */
+  const rewrap = (merged: boolean) => {
+    if (!image?.reading) return;
+    const reading = { ...image.reading, [merged ? "lines" : "paragraphs"]: text };
+    source.keep(reading);
+    onSettingsChange({ ...settings, ocrMergeLines: merged });
+    changeText(merged ? reading.paragraphs : reading.lines);
+  };
 
   const stop = () => {
     runCtrl.current?.abort();
@@ -410,19 +456,16 @@ export function TranslatorWindow(props: Props) {
   };
 
   const clear = () => {
-    abortAll();
+    rest();
     setText("");
-    setRun({ kind: "idle" });
-    setStale(false);
-    setExplain(null);
-    setPending(null);
-    setBack(null);
+    source.drop();
     setChoice("auto");
     inputRef.current?.focus();
   };
 
   const changeText = (value: string) => {
     setText(value);
+    if (value.trim() === "") source.drop();
     explainCtrl.current?.abort();
     setExplain(null);
     setPending(null);
@@ -448,18 +491,8 @@ export function TranslatorWindow(props: Props) {
   const handlePaste = (value: string) => {
     // 粘贴进来的多半是新内容，手动选的类型不沿用。
     setChoice("auto");
-    if (!settings.translateOnPaste) return;
-    // 和呼出带入一样，太长的内容不直接发出去。
-    if (value.length > AUTO_RUN_LIMIT) {
-      abortAll();
-      setStale(false);
-      setExplain(null);
-      setPending(null);
-      setBack(null);
-      setRun({ kind: "idle", note: `输入框里现在有 ${value.length} 个字，比较长。确认要翻译就按 Enter。` });
-      return;
-    }
-    void start(value, { choice: "auto" });
+    source.drop();
+    if (settings.translateOnPaste) bringIn(value, true);
   };
 
   /** 手动改这次按词条还是整段。已经有结果而且类型不一样，就照新的重来一遍。 */
@@ -533,14 +566,13 @@ export function TranslatorWindow(props: Props) {
     setBack(null);
   };
 
-  const copyOutput = async () => {
-    if (run.kind !== "translate") return;
+  const copy = async (which: "source" | "output", value: string) => {
     try {
-      await onCopy(run.output);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      await onCopy(value);
+      setCopied(which);
+      window.setTimeout(() => setCopied(null), 1500);
     } catch {
-      setCopied(false);
+      setCopied(null);
     }
   };
 
@@ -612,11 +644,11 @@ export function TranslatorWindow(props: Props) {
             <button
               type="button"
               className="icon-button"
-              aria-label="图片转文字"
-              title={`图片转文字（截图 ${settings.ocrHotkey}）`}
-              onClick={() => openOcr({ from: "nowhere" })}
+              aria-label="截图翻译"
+              title={`截图翻译（${settings.ocrHotkey}）`}
+              onClick={() => void ocr.capture()}
             >
-              <ScanText size={16} aria-hidden="true" />
+              <Crop size={16} aria-hidden="true" />
             </button>
           )}
           <button
@@ -682,10 +714,23 @@ export function TranslatorWindow(props: Props) {
 
       <div className="win-body">
         <div className="pane source">
-          <div className="editor-scroll">
+          {/* 去看词条时先收起来，回到那一段再出现。 */}
+          {image && !back && (
+            <SourceImageBar
+              image={image}
+              merged={settings.ocrMergeLines}
+              onRewrap={rewrap}
+              onRotate={source.rotate}
+              onDrop={source.drop}
+            />
+          )}
+          <div className={`editor-scroll${image?.status === "reading" ? " is-stale" : ""}`}>
             <SourceEditor
               value={text}
-              placeholder="粘贴或输入文字，按 Enter 翻译。只输入一个词或短语，会给出词条。"
+              placeholder={
+                "粘贴或输入文字，按 Enter 翻译。只输入一个词或短语，会给出词条。" +
+                (ocr ? "图片也可以直接粘贴或拖进来。" : "")
+              }
               inputRef={inputRef}
               active={activeRange}
               hints={hints}
@@ -714,6 +759,42 @@ export function TranslatorWindow(props: Props) {
             {pending && (
               <button type="button" className="ghost-button" onClick={() => requestExplain(pending)}>
                 解释选中部分
+              </button>
+            )}
+            {ocr && (
+              <>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(event) => {
+                    const files = [...(event.target.files ?? [])];
+                    // 清掉，下次选同一个文件也会触发。
+                    event.target.value = "";
+                    openImages(files);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="打开图片"
+                  title="打开图片，认出上面的字"
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <ImageUp size={16} aria-hidden="true" />
+                </button>
+              </>
+            )}
+            {!empty && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="复制原文"
+                title={copied === "source" ? "已复制" : "复制原文"}
+                onClick={() => void copy("source", text)}
+              >
+                {copied === "source" ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
               </button>
             )}
             {text !== "" && (
@@ -828,9 +909,9 @@ export function TranslatorWindow(props: Props) {
                 </button>
               ) : (
                 run.kind === "translate" && (
-                  <button type="button" className="ghost-button" disabled={run.output === ""} onClick={copyOutput}>
-                    {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-                    {copied ? "已复制" : "复制译文"}
+                  <button type="button" className="ghost-button" disabled={run.output === ""} onClick={() => void copy("output", run.output)}>
+                    {copied === "output" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                    {copied === "output" ? "已复制" : "复制译文"}
                   </button>
                 )
               )}
@@ -843,24 +924,6 @@ export function TranslatorWindow(props: Props) {
         <span className="status-model">{usedModel ? profileLabel(usedModel) : "没有模型服务"}</span>
         <span className="status-text">{statusText}</span>
       </footer>
-
-      {ocr && ocrTask && (
-        <OcrPanel
-          ocr={ocr}
-          task={ocrTask}
-          settings={settings}
-          onSettingsChange={onSettingsChange}
-          onFiles={(files) => openOcr({ from: "files", files })}
-          onCopy={onCopy}
-          onTranslate={(recognized) => {
-            closeOcr();
-            setChoice("auto");
-            setText(recognized);
-            void start(recognized, { choice: "auto" });
-          }}
-          onClose={closeOcr}
-        />
-      )}
 
       {settingsOpen && (
         <SettingsPanel

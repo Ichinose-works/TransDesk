@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { TranslatorWindow } from "../components/TranslatorWindow";
+import { TranslatorWindow, type IncomingPicture } from "../components/TranslatorWindow";
 import { defaultProfiles } from "../components/labels";
 import { suggestModel } from "../components/ollama";
 import type { Layout, ModelProfile, Settings, SettingsServices } from "../types";
@@ -34,7 +34,7 @@ const services: SettingsServices = {
 export default function DesktopApp() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [incoming, setIncoming] = useState<{ id: number; text: string } | null>(null);
-  const [captured, setCaptured] = useState<{ id: number; problem: string | null } | null>(null);
+  const [picture, setPicture] = useState<IncomingPicture | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const saveTimer = useRef<number | undefined>(undefined);
@@ -80,11 +80,16 @@ export default function DesktopApp() {
   }, []);
 
   useEffect(() => {
-    const off = listen<{ problem: string | null }>("transdesk-capture", (event) => {
-      setCaptured((prev) => ({ id: (prev?.id ?? 0) + 1, problem: event.payload.problem }));
-    });
+    const offs = [
+      listen<{ problem: string | null }>("transdesk-capture", ({ payload }) => {
+        setPicture((prev) => ({ id: (prev?.id ?? 0) + 1, from: "capture", problem: payload.problem }));
+      }),
+      listen<{ fingerprint: string }>("transdesk-clipboard-image", ({ payload }) => {
+        setPicture((prev) => ({ id: (prev?.id ?? 0) + 1, from: "clipboard", fingerprint: payload.fingerprint }));
+      })
+    ];
     return () => {
-      void off.then((stop) => stop());
+      for (const off of offs) void off.then((stop) => stop());
     };
   }, []);
 
@@ -143,7 +148,7 @@ export default function DesktopApp() {
       services={services}
       incoming={incoming}
       ocr={tauriOcr}
-      captured={captured}
+      picture={picture}
       onHide={() => void invoke("hide_window")}
       onCopy={(text) => invoke("copy_text", { text })}
       notice={notice}

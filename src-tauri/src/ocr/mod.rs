@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
+use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage, RgbaImage};
 use rten::Model;
 use serde::Serialize;
 
@@ -115,6 +115,15 @@ pub fn decode_image(bytes: &[u8]) -> AppResult<RgbImage> {
     Ok(flatten(image))
 }
 
+/// 剪贴板里的图，每个像素是红、绿、蓝、透明度四个字节。
+pub fn from_rgba(width: u32, height: u32, mut bytes: Vec<u8>) -> Option<RgbImage> {
+    // 有些程序放进剪贴板的图不填透明度，全是 0，其实是不透明的。
+    if bytes.iter().skip(3).step_by(4).all(|alpha| *alpha == 0) {
+        bytes.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
+    }
+    RgbaImage::from_raw(width, height, bytes).map(|image| flatten(image.into()))
+}
+
 fn flatten(image: DynamicImage) -> RgbImage {
     if !image.color().has_alpha() {
         return image.into_rgb8();
@@ -132,7 +141,7 @@ fn flatten(image: DynamicImage) -> RgbImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{ImageFormat, Rgba, RgbaImage};
+    use image::{ImageFormat, Rgba};
 
     fn engine() -> Engine {
         Engine::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/ocr")).unwrap()
@@ -150,6 +159,13 @@ mod tests {
         let decoded = decode_image(&png(image)).unwrap();
         assert_eq!(decoded.get_pixel(0, 0).0, [255, 255, 255]);
         assert_eq!(decoded.get_pixel(1, 0).0, [10, 20, 30]);
+    }
+
+    #[test]
+    fn a_clipboard_picture_without_transparency_info_is_opaque() {
+        let picture = from_rgba(2, 1, vec![1, 2, 3, 0, 4, 5, 6, 0]).unwrap();
+        assert_eq!(picture.as_raw(), &[1, 2, 3, 4, 5, 6]);
+        assert!(from_rgba(9, 9, vec![0; 8]).is_none());
     }
 
     #[test]

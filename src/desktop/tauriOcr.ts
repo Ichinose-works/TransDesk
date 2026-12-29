@@ -8,6 +8,7 @@ export const tauriOcr: OcrService = {
   open: async (file) => {
     await invoke("open_image", new Uint8Array(await file.arrayBuffer()));
   },
+  openClipboard: () => invoke("open_clipboard_image"),
   rotate: () => invoke("rotate_image"),
   preview: async () => new Blob([await invoke<ArrayBuffer>("image_preview")], { type: "image/png" }),
   read: (signal) => call<OcrReading>("recognize_image", {}, signal),

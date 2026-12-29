@@ -71,6 +71,23 @@ function HotkeyField({ value, name, onChange }: { value: string; name: string; o
   );
 }
 
+function Toggle(props: { checked: boolean; disabled?: boolean; label: string; hint: string; onChange(next: boolean): void }) {
+  return (
+    <label className={`toggle${props.disabled ? " disabled" : ""}`}>
+      <input
+        type="checkbox"
+        checked={props.checked}
+        disabled={props.disabled}
+        onChange={(event) => props.onChange(event.target.checked)}
+      />
+      <span>
+        {props.label}
+        <small>{props.hint}</small>
+      </span>
+    </label>
+  );
+}
+
 function ProfileCard(props: {
   profile: ModelProfile;
   active: boolean;
@@ -491,28 +508,40 @@ export function SettingsPanel({ settings, services, notice, onChange: emit, onCl
               ))}
             </select>
           </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={settings.translateOnPaste}
-              onChange={(event) => onChange({ translateOnPaste: event.target.checked })}
+        </section>
+
+        <section className="settings-section">
+          <h3>自动翻译</h3>
+          <p className="settings-help">
+            关着的，内容只放进原文框，按 Enter 才发给模型。开着的，超过 8000 字也会先等你确认。
+          </p>
+          <Toggle
+            checked={settings.pasteOnSummon && settings.translateOnSummon}
+            disabled={!settings.pasteOnSummon}
+            label="呼出带入剪贴板内容后"
+            hint={settings.pasteOnSummon ? `按 ${settings.hotkey} 呼出时。` : "要先打开下面的“呼出时带入剪贴板内容”。"}
+            onChange={(translateOnSummon) => onChange({ translateOnSummon })}
+          />
+          {!services.demo && (
+            <Toggle
+              checked={settings.translateOnCapture}
+              label="截图后"
+              hint={`按 ${settings.ocrHotkey} 或点右上角的截图时。框的时候按住 Shift，只复制文字，不翻译。`}
+              onChange={(translateOnCapture) => onChange({ translateOnCapture })}
             />
-            <span>
-              粘贴后直接翻译
-              <small>关着的时候，粘贴进输入框以后要按 Enter 才翻译。</small>
-            </span>
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={settings.autoExplain}
-              onChange={(event) => onChange({ autoExplain: event.target.checked })}
-            />
-            <span>
-              在原文里划选后直接解释
-              <small>关着的时候，划选完要点一下“解释选中部分”才会请求模型。</small>
-            </span>
-          </label>
+          )}
+          <Toggle
+            checked={settings.translateOnPaste}
+            label={services.demo ? "粘贴后" : "粘贴文字，或者放进图片后"}
+            hint={services.demo ? "往原文框里粘贴时。" : "图片粘贴、拖进来或打开都算。"}
+            onChange={(translateOnPaste) => onChange({ translateOnPaste })}
+          />
+          <Toggle
+            checked={settings.autoExplain}
+            label="在原文里划选后，直接解释"
+            hint="关着的时候，划选完要点一下“解释选中部分”才会请求模型。"
+            onChange={(autoExplain) => onChange({ autoExplain })}
+          />
         </section>
 
         <section className="settings-section">
@@ -576,26 +605,21 @@ export function SettingsPanel({ settings, services, notice, onChange: emit, onCl
           </div>
           {!services.demo && (
             <div className="field">
-              <span>截图识字</span>
+              <span>截图翻译</span>
               <HotkeyField
-                name="截图识字的快捷键"
+                name="截图翻译的快捷键"
                 value={settings.ocrHotkey}
                 onChange={(ocrHotkey) => onChange({ ocrHotkey })}
               />
             </div>
           )}
           {notice && <p className="field-note field-warning">{notice}</p>}
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={settings.pasteOnSummon}
-              onChange={(event) => onChange({ pasteOnSummon: event.target.checked })}
-            />
-            <span>
-              呼出时带入剪贴板内容并直接翻译
-              <small>关着的时候，呼出只是把窗口叫到前面。窗口在前面时再按一次快捷键，会收回托盘。</small>
-            </span>
-          </label>
+          <Toggle
+            checked={settings.pasteOnSummon}
+            label="呼出时带入剪贴板内容"
+            hint={`${services.demo ? "" : "剪贴板里是图片，就先认出上面的字。"}关着的时候，呼出只是把窗口叫到前面。窗口在前面时再按一次快捷键，会收回托盘。`}
+            onChange={(pasteOnSummon) => onChange({ pasteOnSummon })}
+          />
           <div className="field field-gap">
             <span>窗口版式</span>
             <div className="segmented small" role="group" aria-label="窗口版式">

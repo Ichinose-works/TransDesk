@@ -2,6 +2,7 @@ mod capture;
 mod commands;
 mod desktop;
 mod error;
+mod label;
 #[cfg(test)]
 mod live_tests;
 mod ocr;
@@ -11,6 +12,7 @@ mod providers;
 mod secrets;
 mod settings;
 mod sse;
+mod toast;
 
 use std::{
     collections::HashMap,
@@ -41,11 +43,11 @@ pub struct AppState {
     /// 正在进行的请求，按界面给的 id 记着，用来取消。
     active: Mutex<HashMap<String, watch::Sender<bool>>>,
     ocr: Arc<ocr::Reader>,
-    /// 只放在内存里，界面关掉识字面板就丢掉。
+    /// 只放在内存里，原文框里不再是它的文字时就丢掉。
     picture: Mutex<Picture>,
 }
 
-/// 正在识字的那张图。解码和旋转都要花时间，做完时用户可能已经换了一张，或者关了面板，
+/// 正在识字的那张图。解码和旋转都要花时间，做完时用户可能已经换了一张，或者不要了，
 /// 所以动手前先领一个号，交回来时号变了就作废。
 #[derive(Default)]
 struct Picture {
@@ -178,6 +180,7 @@ pub fn run() {
             commands::copy_text,
             commands::start_capture,
             commands::open_image,
+            commands::open_clipboard_image,
             commands::rotate_image,
             commands::image_preview,
             commands::recognize_image,
@@ -216,7 +219,7 @@ mod tests {
         state.set_picture(slow, Some(RgbImage::new(9, 9)));
         assert_eq!(state.picture().unwrap().dimensions(), (2, 2));
 
-        // 关掉面板以后才解码完的，也不能再放回来占内存。
+        // 不要了以后才解码完的，也不能再放回来占内存。
         let late = state.next_picture();
         state.set_picture(state.next_picture(), None);
         state.set_picture(late, Some(RgbImage::new(9, 9)));

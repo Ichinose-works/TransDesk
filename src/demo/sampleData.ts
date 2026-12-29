@@ -297,11 +297,13 @@ export const SAMPLE_SETTINGS: Settings = {
   target: "auto",
   autoExplain: false,
   translateOnPaste: false,
+  translateOnSummon: true,
+  translateOnCapture: true,
   pasteOnSummon: true,
   hotkey: "Ctrl+Alt+X",
   layout: "wide",
   decision: { enabled: false, profileId: null },
-  ocrHotkey: "Ctrl+Alt+D",
+  ocrHotkey: "Ctrl+Alt+Shift+X",
   ocrMergeLines: true
 };
 

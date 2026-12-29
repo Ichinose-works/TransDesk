@@ -11,40 +11,49 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
-            DeleteObject, DrawTextW, EndPaint, ExcludeClipRect, FillRect, FrameRect, GetDC, GetMonitorInfoW,
-            InflateRect, IntersectRect, InvalidateRect, MonitorFromPoint, ReleaseDC, SelectClipRgn, SelectObject,
-            SetBkMode, SetTextColor, UnionRect, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, CLEARTYPE_QUALITY,
-            CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-            HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
-            TRANSPARENT,
+            BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
+            EndPaint, ExcludeClipRect, FrameRect, GetDC, InflateRect, IntersectRect, InvalidateRect, ReleaseDC,
+            SelectClipRgn, SelectObject, UnionRect, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP,
+            HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            HiDpi::{
-                GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-                MDT_EFFECTIVE_DPI,
+            HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE, VK_SHIFT,
             },
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
                 GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, PostQuitMessage, RegisterClassW,
                 SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, IDC_CROSS, MSG,
                 SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, WA_INACTIVE,
-                WM_ACTIVATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_POPUP,
+                WM_ACTIVATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+                WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
 };
 
+use crate::label::Screen;
+
 const CLASS_NAME: PCWSTR = w!("TransDeskCapture");
-const HINT: &str = "拖动鼠标框出要识别的文字，按 Esc 或右键取消";
+const HINT: &str = "拖动鼠标框出文字，松开后填进原文框。按住 Shift 只复制文字。按 Esc 或右键取消";
+const HINT_TEXT_ONLY: &str = "只复制文字，不打开窗口。放开 Shift 恢复";
 /// 比这还小的框当成手抖，不算选好了。
 const MIN_SIDE: i32 = 5;
 const FRAME: i32 = 2;
 const FRAME_COLOR: COLORREF = COLORREF(0x00A9_C762);
+const FRAME_COLOR_TEXT_ONLY: COLORREF = COLORREF(0x0050_C8FF);
+/// 鼠标消息里表示 Shift 按着的那一位。
+const MK_SHIFT: usize = 0x0004;
+
+/// 框好的一块。
+pub struct Picked {
+    pub image: RgbImage,
+    /// 框的时候按着 Shift：只要文字，不打开窗口。
+    pub text_only: bool,
+}
 
 /// 一张画在内存里的画布，像素可以直接读写。
 struct Canvas {
@@ -119,14 +128,18 @@ struct Overlay {
     active: Cell<bool>,
     done: Cell<bool>,
     closing: Cell<bool>,
+    hint: Option<Hint>,
+    text_only: Cell<bool>,
+    /// 呼出的快捷键里可能就有 Shift，那一次按下不算。见过它松开以后，再按才算。
+    shift_released: Cell<bool>,
 }
 
 /// 让人在屏幕上框一块。取消时是 None。会一直等到选完，不要在主线程上调用。
-pub fn pick() -> Result<Option<RgbImage>, String> {
+pub fn pick() -> Result<Option<Picked>, String> {
     pick_region().map_err(|error| format!("截不了屏：{}", error.message()))
 }
 
-fn pick_region() -> windows::core::Result<Option<RgbImage>> {
+fn pick_region() -> windows::core::Result<Option<Picked>> {
     // SAFETY: 窗口在这个线程上建、在这个线程上收消息。overlay 活到消息循环结束，
     // 那时窗口已经销毁，不会再有人用存进窗口里的指针。
     unsafe {
@@ -145,7 +158,10 @@ fn pick_region() -> windows::core::Result<Option<RgbImage>> {
         for (dark, bright) in dimmed.pixels_mut().iter_mut().zip(shot.pixels()) {
             *dark = (bright >> 1) & 0x007F_7F7F;
         }
-        draw_hint(&dimmed, left, top);
+        let hint = Hint::place(&dimmed, left, top);
+        if let Some(hint) = &hint {
+            hint.write(&dimmed, false);
+        }
 
         let overlay = Overlay {
             shot,
@@ -155,6 +171,10 @@ fn pick_region() -> windows::core::Result<Option<RgbImage>> {
             active: Cell::new(false),
             done: Cell::new(false),
             closing: Cell::new(false),
+            hint,
+            text_only: Cell::new(false),
+            // 返回值是负数表示正按着。
+            shift_released: Cell::new(GetAsyncKeyState(VK_SHIFT.0.into()) >= 0),
         };
         let instance = GetModuleHandleW(None)?;
         // 第二次截图时已经登记过，返回失败不要紧。
@@ -168,7 +188,7 @@ fn pick_region() -> windows::core::Result<Option<RgbImage>> {
         let window = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             CLASS_NAME,
-            w!("TransDesk 截图识字"),
+            w!("TransDesk 截图翻译"),
             WS_POPUP,
             left,
             top,
@@ -189,7 +209,10 @@ fn pick_region() -> windows::core::Result<Option<RgbImage>> {
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             DispatchMessageW(&message);
         }
-        Ok(overlay.done.get().then(|| crop(&overlay.shot, overlay.selection.get())))
+        Ok(overlay.done.get().then(|| Picked {
+            image: crop(&overlay.shot, overlay.selection.get()),
+            text_only: overlay.text_only.get(),
+        }))
     }
 }
 
@@ -202,39 +225,27 @@ fn crop(shot: &Canvas, area: RECT) -> RgbImage {
     })
 }
 
-/// 在鼠标所在的那块屏幕上方写一句怎么用。
-unsafe fn draw_hint(canvas: &Canvas, left: i32, top: i32) {
-    let mut cursor = POINT::default();
-    let _ = GetCursorPos(&mut cursor);
-    let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let (mut dpi, mut dpi_y) = (96, 96);
-    if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-        return;
-    }
-    let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
-    let scaled = |value: i32| value * dpi as i32 / 96;
+/// 屏幕上方写着用法的那一条。
+#[derive(Clone, Copy)]
+struct Hint {
+    screen: Screen,
+    area: RECT,
+}
 
-    let font = CreateFontW(
-        -scaled(16), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, 0, w!("Microsoft YaHei UI"),
-    );
-    let previous = SelectObject(canvas.dc, font.into());
-    let mut text: Vec<u16> = HINT.encode_utf16().collect();
-    let mut size = RECT::default();
-    DrawTextW(canvas.dc, &mut text, &mut size, DT_CALCRECT | DT_SINGLELINE);
-    let (width, height) = (size.right + scaled(32), size.bottom + scaled(16));
-    let x = (info.rcMonitor.left + info.rcMonitor.right - width) / 2 - left;
-    let y = info.rcMonitor.top - top + scaled(24);
-    let mut area = RECT { left: x, top: y, right: x + width, bottom: y + height };
-    let background = CreateSolidBrush(COLORREF(0x0030_2A26));
-    FillRect(canvas.dc, &area, background);
-    let _ = DeleteObject(background.into());
-    SetBkMode(canvas.dc, TRANSPARENT);
-    SetTextColor(canvas.dc, COLORREF(0x00FF_FFFF));
-    DrawTextW(canvas.dc, &mut text, &mut area, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(canvas.dc, previous);
-    let _ = DeleteObject(font.into());
+impl Hint {
+    fn place(canvas: &Canvas, left: i32, top: i32) -> Option<Self> {
+        let screen = Screen::under_cursor()?;
+        // 两句话轮着写在同一条里，按宽的那句留地方。
+        let (a, height) = screen.measure(canvas.dc, HINT);
+        let width = a.max(screen.measure(canvas.dc, HINT_TEXT_ONLY).0);
+        let x = (screen.whole.left + screen.whole.right - width) / 2 - left;
+        let y = screen.whole.top - top + screen.scaled(24);
+        Some(Self { screen, area: RECT { left: x, top: y, right: x + width, bottom: y + height } })
+    }
+
+    fn write(&self, canvas: &Canvas, text_only: bool) {
+        self.screen.write(canvas.dc, self.area, if text_only { HINT_TEXT_ONLY } else { HINT });
+    }
 }
 
 fn between(a: POINT, b: POINT) -> RECT {
@@ -252,6 +263,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         x: i32::from(lparam.0 as i16).clamp(0, overlay.shot.width),
         y: i32::from((lparam.0 >> 16) as i16).clamp(0, overlay.shot.height),
     };
+    if matches!(message, WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP) {
+        shift(window, overlay, wparam.0 & MK_SHIFT != 0);
+    }
+    let is_shift = wparam.0 == usize::from(VK_SHIFT.0);
     match message {
         WM_LBUTTONDOWN => {
             SetCapture(window);
@@ -274,6 +289,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         // 等松开才关，不然下面的窗口会收到右键松开，弹出它自己的菜单。
         WM_RBUTTONUP | WM_DISPLAYCHANGE => close(window, overlay),
         WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => close(window, overlay),
+        WM_KEYDOWN | WM_SYSKEYDOWN if is_shift => shift(window, overlay, true),
+        WM_KEYUP | WM_SYSKEYUP if is_shift => shift(window, overlay, false),
+        // 快捷键里的 Alt 松开时，不拦下来的话系统会去找菜单，吃掉接下来的一次点击。
+        WM_SYSKEYDOWN | WM_SYSKEYUP => {}
         // 切到别的窗口去了，就当不截了。
         WM_ACTIVATE => {
             if wparam.0 as u32 & 0xFFFF != WA_INACTIVE {
@@ -300,6 +319,22 @@ unsafe fn close(window: HWND, overlay: &Overlay) {
     if !overlay.closing.replace(true) {
         let _ = DestroyWindow(window);
     }
+}
+
+unsafe fn shift(window: HWND, overlay: &Overlay, down: bool) {
+    if !down {
+        overlay.shift_released.set(true);
+    }
+    let text_only = down && overlay.shift_released.get();
+    if overlay.text_only.replace(text_only) == text_only {
+        return;
+    }
+    if let Some(hint) = &overlay.hint {
+        hint.write(&overlay.dimmed, text_only);
+        let _ = InvalidateRect(Some(window), Some(&hint.area), false);
+    }
+    // 边框换个颜色。
+    select(window, overlay, overlay.selection.get());
 }
 
 unsafe fn resize(window: HWND, overlay: &Overlay, cursor: POINT) {
@@ -334,7 +369,7 @@ unsafe fn paint(window: HWND, overlay: &Overlay) {
         copy(&overlay.shot, bright);
     }
     if selection.right > selection.left && selection.bottom > selection.top {
-        let brush = CreateSolidBrush(FRAME_COLOR);
+        let brush = CreateSolidBrush(if overlay.text_only.get() { FRAME_COLOR_TEXT_ONLY } else { FRAME_COLOR });
         let mut frame = selection;
         for _ in 0..FRAME {
             let _ = InflateRect(&mut frame, 1, 1);
