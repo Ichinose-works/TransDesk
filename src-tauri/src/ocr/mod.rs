@@ -15,7 +15,7 @@ use std::{
 
 use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage, RgbaImage};
 use rten::Model;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 
@@ -25,8 +25,16 @@ const MAX_SIDE: u32 = 30_000;
 const MAX_DECODED_BYTES: u64 = 600 * 1024 * 1024;
 
 /// 原图里的一个四边形，从左上角起顺时针。坐标是像素。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Quad(pub [(f32, f32); 4]);
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Quad(pub [(f32, f32); 4]);
+
+/// 一段文字（表格是一格）在图上占的地方，一行一个框。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub quads: Vec<Quad>,
+    /// 竖排。
+    pub vertical: bool,
+}
 
 /// 读出来的一行，或者一行里隔得比较开的一段。
 #[derive(Debug, Clone)]
@@ -35,12 +43,18 @@ pub(crate) struct Line {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Reading {
     /// 照图上的换行来。
     pub lines: String,
     /// 把一段话里因为排版折开的行接回去。
     pub paragraphs: String,
+    /// 上面两份文字按换行和制表符切开，每一小段在图上的位置，顺序和个数都对得上。
+    pub line_areas: Vec<Area>,
+    pub paragraph_areas: Vec<Area>,
+    /// paragraph_areas 里有些是一句话折成的几行，这里把它们的序号串在一起。每个序号出现一次。
+    pub flows: Vec<Vec<usize>>,
 }
 
 pub struct Engine {

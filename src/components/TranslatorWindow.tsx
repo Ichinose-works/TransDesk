@@ -14,11 +14,14 @@ import {
   X
 } from "lucide-react";
 import { guessMode, isAbort, quickMode, type Engine } from "../engine";
+import { areasOf, assemble, piecesOf, type Piece } from "../picture/pieces";
 import type {
   Entry,
   ModeChoice,
   ModelProfile,
+  OcrReading,
   OcrService,
+  PictureService,
   Range,
   Settings,
   SettingsServices,
@@ -29,12 +32,15 @@ import type {
 import { EntryCard } from "./EntryCard";
 import { ExplainCard, type ExplainView } from "./ExplainCard";
 import { ModelPicker } from "./ModelPicker";
+import { PictureActions, PictureResult } from "./PictureResult";
 import { SettingsPanel } from "./SettingsPanel";
 import { SourceEditor } from "./SourceEditor";
 import { SourceImageBar } from "./SourceImageBar";
+import { useInpainter } from "./useInpainter";
+import { usePicture, type RunPicture } from "./usePicture";
 import { useSourceImage, type ReadOptions } from "./useSourceImage";
 import { ModelLists } from "../models/modelLists";
-import { TARGET_OPTIONS, hasKey, lacksKey, profileLabel } from "./labels";
+import { REDRAW_MODELS, TARGET_OPTIONS, hasKey, lacksKey, profileLabel } from "./labels";
 
 type Mode = "entry" | "translate";
 
@@ -58,6 +64,8 @@ type Run =
       verdict: Verdict;
       meta?: TranslateMeta;
       seconds?: number;
+      /** 原文来自图片时，每段译文该放回图上的哪里。 */
+      picture?: RunPicture;
     }
   | {
       kind: "entry";
@@ -90,6 +98,8 @@ interface StartOptions {
   choice?: ModeChoice;
   /** 从解释卡片跳来查词条：直接按词条，不算手动选的。 */
   jump?: boolean;
+  /** 原文是从哪次识字来的，null 是和图片无关。不传就看原文框上方现在那张图。 */
+  reading?: OcrReading | null;
 }
 
 interface Props {
@@ -103,6 +113,8 @@ interface Props {
   ocr?: OcrService;
   /** 从窗口外面来的图：刚截的，或者呼出时剪贴板里的。id 变了就是新的一次。 */
   picture?: IncomingPicture | null;
+  /** 在图片上直接换文字，只有桌面版有。 */
+  pictures?: PictureService;
   onHide(): void;
   /** 把译文写进剪贴板。 */
   onCopy(text: string): Promise<void>;
@@ -186,6 +198,7 @@ export function TranslatorWindow(props: Props) {
     incoming,
     ocr,
     picture,
+    pictures,
     onHide,
     onCopy,
     desktop,
@@ -218,6 +231,9 @@ export function TranslatorWindow(props: Props) {
   const runCtrl = useRef<AbortController | null>(null);
   const explainCtrl = useRef<AbortController | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const inpainter = useInpainter(pictures);
 
   const model: ModelProfile | undefined =
     settings.profiles.find((profile) => profile.id === settings.activeProfileId) ?? settings.profiles[0];
@@ -296,6 +312,11 @@ export function TranslatorWindow(props: Props) {
     }
   };
 
+  const cut = (raw: string, reading: OcrReading | null | undefined) =>
+    engine.translatePieces && reading ? piecesOf(raw, reading, settings.ocrMergeLines) : null;
+  /** 图上不止一处文字，或者就是要看译图，自动模式下都不当查词。 */
+  const isPicture = (pieces: Piece[] | null) => pieces !== null && (pieces.length > 1 || settings.pictureView);
+
   const start = async (raw: string, options: StartOptions = {}) => {
     // 从词条里另起了一次，不再回到图上的那段。
     if (imageAway && !options.returnTo) source.drop();
@@ -319,9 +340,16 @@ export function TranslatorWindow(props: Props) {
     runCtrl.current = ctrl;
     const began = performance.now();
 
+    const picked = options.choice ?? choice;
+    const reading =
+      options.reading !== undefined ? options.reading : !imageAway && image?.status === "done" ? image.reading : null;
+    const pieces = options.jump ? null : cut(raw, reading);
+
     const resolved = options.jump
       ? { mode: "entry" as Mode, verdict: { by: "jump" } as Verdict }
-      : await resolveMode(raw, options.choice ?? choice, ctrl.signal);
+      : picked === "auto" && isPicture(pieces)
+        ? { mode: "translate" as Mode, verdict: { by: "rule" } as Verdict }
+        : await resolveMode(raw, picked, ctrl.signal);
     if (!resolved || ctrl.signal.aborted) return;
     const { mode, verdict } = resolved;
 
@@ -344,18 +372,38 @@ export function TranslatorWindow(props: Props) {
       return;
     }
 
+    const { target } = settings;
     setRun({ kind: "translate", status: "streaming", output: "", model, verdict });
-    engine
-      .translate(
-        { text: raw, target: settings.target, model },
-        (chunk) => {
-          if (ctrl.signal.aborted) return;
-          setRun((prev) =>
-            prev.kind === "translate" && prev.status === "streaming" ? { ...prev, output: prev.output + chunk } : prev
-          );
-        },
-        ctrl.signal
-      )
+    const update = (change: (output: string) => string, placed?: RunPicture) => {
+      if (ctrl.signal.aborted) return;
+      setRun((prev) =>
+        prev.kind === "translate" && prev.status === "streaming"
+          ? { ...prev, output: change(prev.output), picture: placed }
+          : prev
+      );
+    };
+    const translateWhole = () =>
+      engine.translate({ text: raw, target, model }, (chunk) => update((output) => output + chunk), ctrl.signal);
+
+    /** 图上的文字一段一段地翻，译文既拼成整段，也记着各自的位置。 */
+    const translatePicture = async (): Promise<TranslateMeta> => {
+      if (!engine.translatePieces || !reading || !pieces) return translateWhole();
+      const areas = areasOf(reading, settings.ocrMergeLines);
+      const place = (outputs: (string | undefined)[], shown = outputs) =>
+        update(() => assemble(raw, pieces, shown), { areas, pieces, outputs });
+      const sources = pieces.map((piece) => piece.source);
+      place(sources.map(() => undefined));
+      const { outputs, truncated } = await engine.translatePieces({ pieces: sources, target, model }, place, ctrl.signal);
+      if (outputs.every((output) => output === undefined)) {
+        // 模型没听懂要分段，译文放不回图上，至少把文字翻出来。
+        update(() => "");
+        return { ...(await translateWhole()), unplaced: true };
+      }
+      place(outputs, outputs.map((output, index) => output ?? sources[index]));
+      return { truncated, missing: outputs.filter((output, index) => output === undefined && sources[index] !== "").length };
+    };
+
+    (pieces ? translatePicture() : translateWhole())
       .then((meta) => {
         if (ctrl.signal.aborted) return;
         setRun((prev) => (prev.kind === "translate" ? { ...prev, status: "done", meta, seconds: seconds(began) } : prev));
@@ -377,18 +425,18 @@ export function TranslatorWindow(props: Props) {
     setRun({ kind: "idle", note });
   };
 
-  /** 原文框换成带进来的内容，再看要不要直接翻译。 */
-  const bringIn = (value: string, translate: boolean) => {
+  /** 原文框换成带进来的内容，再看要不要直接翻译。reading 是从图上认出来的，不是就传 null。 */
+  const bringIn = (value: string, translate: boolean, reading: OcrReading | null = null) => {
     setChoice("auto");
     setText(value);
     if (!translate) rest();
     else if (value.length > AUTO_RUN_LIMIT) {
       rest(`带入的内容有 ${value.length} 个字，比较长。确认要翻译就按 Enter。`);
-    } else void latest.current.start(value, { choice: "auto" });
+    } else void latest.current.start(value, { choice: "auto", reading });
   };
 
   const source = useSourceImage(ocr, (reading, options) => {
-    bringIn(settings.ocrMergeLines ? reading.paragraphs : reading.lines, options.translate);
+    bringIn(settings.ocrMergeLines ? reading.paragraphs : reading.lines, options.translate, reading);
     inputRef.current?.focus();
   });
   const { image } = source;
@@ -610,9 +658,11 @@ export function TranslatorWindow(props: Props) {
   };
 
   const empty = text.trim() === "";
+  const reading = imageAway ? null : image?.reading;
   // 主按钮上写“查词”还是“翻译”：照这次实际会走的那条路。要问决策模型的那一段事先不知道，写“翻译”。
   let predicted: Mode | null = null;
   if (choice !== "auto") predicted = choice;
+  else if (isPicture(cut(text, reading))) predicted = "translate";
   else if (!empty) {
     const quick = quickMode(text);
     if (quick !== "unsure") predicted = quick;
@@ -661,6 +711,19 @@ export function TranslatorWindow(props: Props) {
   } else if (run.kind === "failed") {
     statusText = "没有结果";
   }
+
+  // 图还在，而且就是这次翻译的那张，译文才放得上去。
+  const placed = run.kind === "translate" ? run.picture : undefined;
+  const onPicture =
+    pictures && placed && reading && [reading.lineAreas, reading.paragraphAreas].includes(placed.areas) ? placed : null;
+  const pictureShown = onPicture !== null && settings.pictureView;
+  const translated = run.kind === "translate" && run.status !== "streaming";
+  const view = usePicture(pictures, image?.reading ?? null, onPicture, pictureShown, translated, inpainter);
+  const redrawProfile = settings.profiles.find((profile) => profile.id === settings.redraw.profileId);
+  const redrawer =
+    redrawProfile && REDRAW_MODELS[redrawProfile.provider] && settings.redraw.model.trim() && hasKey(redrawProfile)
+      ? { ...redrawProfile, model: settings.redraw.model.trim() }
+      : null;
 
   const wide = settings.layout === "wide";
   const dragRegion = desktop ? { "data-tauri-drag-region": true } : {};
@@ -857,24 +920,44 @@ export function TranslatorWindow(props: Props) {
 
             {run.kind === "translate" && (
               <>
-                <div className={`translation${stale ? " is-stale" : ""}`}>
-                  {run.output === "" && run.status === "streaming" ? (
-                    <span className="waiting">正在翻译…</span>
-                  ) : (
-                    withMark(run.output, targetFragment)
-                  )}
-                  {run.status === "streaming" && run.output !== "" && <span className="caret" aria-hidden="true" />}
-                </div>
+                {pictureShown && onPicture ? (
+                  <PictureResult
+                    view={view}
+                    picture={onPicture}
+                    inpainter={inpainter}
+                    canvas={canvasRef}
+                    comparing={comparing}
+                    stale={stale}
+                  />
+                ) : (
+                  <div className={`translation${stale ? " is-stale" : ""}`}>
+                    {run.output === "" && run.status === "streaming" ? (
+                      <span className="waiting">正在翻译…</span>
+                    ) : (
+                      withMark(run.output, targetFragment)
+                    )}
+                    {run.status === "streaming" && run.output !== "" && <span className="caret" aria-hidden="true" />}
+                  </div>
+                )}
                 {run.status === "stopped" && !stale && <p className="result-note">已停止，按 Enter 重新翻译。</p>}
                 {run.status === "done" && run.meta?.truncated && !stale && (
                   <p className="result-note">模型输出到了长度上限，译文可能没有写完。</p>
+                )}
+                {run.status === "done" && !!run.meta?.missing && !stale && (
+                  <p className="result-note">有 {run.meta.missing} 处没有译出来，留着原文。</p>
+                )}
+                {run.status === "done" && run.meta?.unplaced && settings.pictureView && !stale && (
+                  <p className="result-note">这个模型没有照要求分段回答，译文放不回图上。换一个模型再试。</p>
+                )}
+                {run.status === "done" && pictures && reading && !run.picture && !run.meta?.unplaced && settings.pictureView && !stale && (
+                  <p className="result-note">原文的行数和图上对不上了，译文只能显示成文字。</p>
                 )}
                 {stale && <p className="result-note">原文改过了，按 Enter 重新翻译。</p>}
                 {decisionTrouble && run.status !== "streaming" && (
                   <p className="result-note">决策模型没答上来，这次按规则定的：{decisionTrouble}</p>
                 )}
                 {explainView && <ExplainCard view={explainView} onClose={closeExplain} onOpenEntry={openEntry} />}
-                {!explainView && run.status === "done" && !stale && (
+                {!explainView && !pictureShown && run.status === "done" && !stale && (
                   <p className="result-tip">
                     {settings.autoExplain
                       ? "在原文里划选一小段，看它在这句话里的意思。"
@@ -930,12 +1013,37 @@ export function TranslatorWindow(props: Props) {
 
           {(run.kind === "translate" || busy) && (
             <div className="pane-foot">
+              {onPicture && (
+                <div className="segmented small" role="group" aria-label="译文显示成文字还是图片">
+                  {[false, true].map((asPicture) => (
+                    <button
+                      key={String(asPicture)}
+                      type="button"
+                      className={settings.pictureView === asPicture ? "on" : undefined}
+                      aria-pressed={settings.pictureView === asPicture}
+                      title={asPicture ? "在图上直接换成译文" : "只看译文"}
+                      onClick={() => onSettingsChange({ ...settings, pictureView: asPicture })}
+                    >
+                      {asPicture ? "图片" : "文字"}
+                    </button>
+                  ))}
+                </div>
+              )}
               <span className="foot-space" />
               {busy ? (
                 <button type="button" className="ghost-button" onClick={stop}>
                   <Square size={13} aria-hidden="true" />
                   停止
                 </button>
+              ) : pictureShown && pictures ? (
+                <PictureActions
+                  view={view}
+                  service={pictures}
+                  canvas={canvasRef}
+                  redrawer={redrawer}
+                  finished={translated && !stale}
+                  onCompare={setComparing}
+                />
               ) : (
                 run.kind === "translate" && (
                   <button type="button" className="ghost-button" disabled={run.output === ""} onClick={() => void copy("output", run.output)}>
@@ -959,6 +1067,7 @@ export function TranslatorWindow(props: Props) {
           settings={settings}
           services={services}
           lists={lists}
+          inpainter={pictures && inpainter}
           notice={notice}
           onChange={editSettings}
           onClose={() => setSettingsOpen(false)}

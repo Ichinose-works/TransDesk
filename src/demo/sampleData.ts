@@ -317,7 +317,9 @@ export const SAMPLE_SETTINGS: Settings = {
   layout: "wide",
   decision: { enabled: false, profileId: null },
   ocrHotkey: "Ctrl+Alt+Shift+X",
-  ocrMergeLines: true
+  ocrMergeLines: true,
+  pictureView: false,
+  redraw: { profileId: null, model: "" }
 };
 
 /** 模拟「先复制、再按快捷键」时剪贴板里的内容。 */

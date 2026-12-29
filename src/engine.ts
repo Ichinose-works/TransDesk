@@ -4,6 +4,8 @@ import type {
   Entry,
   ExplainRequest,
   LookupRequest,
+  PiecesRequest,
+  PiecesResult,
   SpanExplanation,
   TranslateMeta,
   TranslateRequest
@@ -16,6 +18,12 @@ import type {
 export interface Engine {
   /** 整段翻译，译文分块经 onDelta 送回。 */
   translate(req: TranslateRequest, onDelta: (chunk: string) => void, signal: AbortSignal): Promise<TranslateMeta>;
+  /** 图上的文字分段翻译，每次有进展都把到现在为止的结果交给 onProgress。没有这个方法就当一整段翻。 */
+  translatePieces?(
+    req: PiecesRequest,
+    onProgress: (outputs: (string | undefined)[]) => void,
+    signal: AbortSignal
+  ): Promise<PiecesResult>;
   /** 查一个词或短语的词条。 */
   lookup(req: LookupRequest, signal: AbortSignal): Promise<Entry>;
   /** 解释原文里划选的一小段在整句里的意思。 */

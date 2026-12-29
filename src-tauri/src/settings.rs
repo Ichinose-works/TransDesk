@@ -74,6 +74,14 @@ pub struct DecisionSettings {
     pub profile_id: Option<String>,
 }
 
+/// 用云端的图像模型把整张图重画一遍。没选服务就是不用。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RedrawSettings {
+    pub profile_id: Option<String>,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -92,6 +100,9 @@ pub struct Settings {
     pub ocr_hotkey: String,
     /// 识字结果里，把因为排版折开的行接成段。
     pub ocr_merge_lines: bool,
+    /// 原文来自图片时，结果显示成换好文字的图，而不是一段文字。
+    pub picture_view: bool,
+    pub redraw: RedrawSettings,
 }
 
 impl Default for Settings {
@@ -111,6 +122,8 @@ impl Default for Settings {
             decision: DecisionSettings::default(),
             ocr_hotkey: DEFAULT_OCR_HOTKEY.into(),
             ocr_merge_lines: true,
+            picture_view: false,
+            redraw: RedrawSettings::default(),
         }
     }
 }
@@ -195,14 +208,18 @@ pub fn sanitize(mut settings: Settings) -> Settings {
             .map(|profile| profile.id.clone())
             .unwrap_or_default();
     }
-    let decider_ok = settings.decision.profile_id.as_ref().is_some_and(|id| {
-        settings.profiles.iter().any(|profile| {
-            &profile.id == id && matches!(profile.provider, Provider::Openai | Provider::Google)
-        })
-    });
-    if !decider_ok {
-        settings.decision.profile_id = None;
+    // 决策模型和图像模型都只有 OpenAI 和 Google 有。
+    for chosen in [&mut settings.decision.profile_id, &mut settings.redraw.profile_id] {
+        let usable = chosen.as_ref().is_some_and(|id| {
+            settings.profiles.iter().any(|profile| {
+                &profile.id == id && matches!(profile.provider, Provider::Openai | Provider::Google)
+            })
+        });
+        if !usable {
+            *chosen = None;
+        }
     }
+    settings.redraw.model = settings.redraw.model.trim().to_owned();
     for (hotkey, default) in [
         (&mut settings.hotkey, DEFAULT_HOTKEY),
         (&mut settings.ocr_hotkey, DEFAULT_OCR_HOTKEY),
@@ -250,6 +267,7 @@ mod tests {
         assert_eq!(settings.hotkey, "Ctrl+Alt+X");
         assert_eq!(settings.layout, Layout::Wide);
         assert!(!settings.decision.enabled);
+        assert_eq!(settings.redraw.profile_id, None, "没有选过服务，就不会把图片发出去");
     }
 
     #[test]
@@ -276,7 +294,8 @@ mod tests {
             "profiles": [{"id": "a", "name": "A", "provider": "anthropic", "baseUrl": "https://api.anthropic.com/v1/",
                           "model": " claude-opus-5-5 ", "effort": "low", "connectionFile": "", "hasKey": true}],
             "activeProfileId": "a", "target": "zh", "translateOnPaste": true, "layout": "compact",
-            "decision": {"enabled": true, "profileId": "a"}
+            "decision": {"enabled": true, "profileId": "a"},
+            "redraw": {"profileId": "a", "model": " some-model "}
         }"#;
         let settings = sanitize(serde_json::from_str(raw).unwrap());
         let only = &settings.profiles[0];
@@ -289,6 +308,7 @@ mod tests {
         // Anthropic 没有决策模型，所以这个选择作废。
         assert!(settings.decision.enabled);
         assert_eq!(settings.decision.profile_id, None);
+        assert_eq!((settings.redraw.profile_id, settings.redraw.model.as_str()), (None, "some-model"));
     }
 
     #[test]

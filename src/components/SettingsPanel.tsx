@@ -3,22 +3,28 @@ import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import type { ModelLists } from "../models/modelLists";
 import type { Effort, ModelProfile, Provider, Settings, SettingsServices, TargetLang } from "../types";
 import { ModelPicker } from "./ModelPicker";
+import { InpainterDownload } from "./PictureResult";
 import {
   CONTEXT_OPTIONS,
   EFFORT_OPTIONS,
   KEEP_ALIVE_OPTIONS,
   PROVIDER_PRESETS,
+  REDRAW_MODELS,
   TARGET_OPTIONS,
   decisionModelName,
   hasKey,
-  presetFor
+  presetFor,
+  reason
 } from "./labels";
 import { describeStatus, looksLikeOllama, suggestModel } from "./ollama";
+import type { Inpainter } from "./useInpainter";
 
 interface Props {
   settings: Settings;
   services: SettingsServices;
   lists: ModelLists;
+  /** 图片翻译只有桌面版有。 */
+  inpainter?: Inpainter;
   notice?: string | null;
   onChange(change: (current: Settings) => Settings): void;
   onClose(): void;
@@ -37,11 +43,6 @@ export function comboFromEvent(event: {
   if (!event.ctrlKey && !event.altKey) return null;
   const key = event.code.replace(/^Key|^Digit/, "");
   return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", key].filter(Boolean).join("+");
-}
-
-function reason(err: unknown): string {
-  if (typeof err === "string") return err;
-  return err instanceof Error ? err.message : "未知原因";
 }
 
 function HotkeyField({ value, name, onChange }: { value: string; name: string; onChange(next: string): void }) {
@@ -392,13 +393,15 @@ function ProfileCard(props: {
   );
 }
 
-export function SettingsPanel({ settings, services, lists, notice, onChange: update, onClose }: Props) {
+export function SettingsPanel({ settings, services, lists, inpainter, notice, onChange: update, onClose }: Props) {
   const onChange = (patch: Partial<Settings>) => update((current) => ({ ...current, ...patch }));
 
   const patchProfile = (id: string, patch: Partial<ModelProfile>) =>
     update((current) => ({
       ...current,
-      profiles: current.profiles.map((profile) => (profile.id === id ? { ...profile, ...patch } : profile))
+      profiles: current.profiles.map((profile) => (profile.id === id ? { ...profile, ...patch } : profile)),
+      // 换了一家，原来选的图像模型就不对了，也不能默认把图片发给新的这家。
+      redraw: patch.provider && current.redraw.profileId === id ? { profileId: null, model: "" } : current.redraw
     }));
 
   const addProfile = () => {
@@ -431,7 +434,8 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: upd
         ...current,
         profiles,
         activeProfileId: current.activeProfileId === id ? (profiles[0]?.id ?? "") : current.activeProfileId,
-        decision: current.decision.profileId === id ? { ...current.decision, profileId: null } : current.decision
+        decision: current.decision.profileId === id ? { ...current.decision, profileId: null } : current.decision,
+        redraw: current.redraw.profileId === id ? { ...current.redraw, profileId: null } : current.redraw
       };
     });
   };
@@ -441,6 +445,8 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: upd
 
   const deciders = settings.profiles.filter((profile) => decisionModelName(profile.provider) !== null);
   const decider = deciders.find((profile) => profile.id === settings.decision.profileId);
+  const redrawers = settings.profiles.filter((profile) => REDRAW_MODELS[profile.provider] !== undefined);
+  const redrawer = redrawers.find((profile) => profile.id === settings.redraw.profileId);
 
   return (
     <div className="settings" role="dialog" aria-label="设置">
@@ -527,6 +533,70 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: upd
             onChange={(autoExplain) => onChange({ autoExplain })}
           />
         </section>
+
+        {inpainter && (
+          <section className="settings-section">
+            <h3>图片翻译</h3>
+            <p className="settings-help">
+              原文来自图片时，译文下面可以切到“图片”，看直接换好文字的图。擦掉原文和写上译文都在本机做。
+            </p>
+            <div className="field">
+              <span>补图模型</span>
+              <div className="field-status">
+                {inpainter.ready ? (
+                  <>
+                    <span>已装好</span>
+                    <button type="button" className="link-button" onClick={inpainter.remove}>
+                      删除
+                    </button>
+                  </>
+                ) : (
+                  inpainter.ready === false && <InpainterDownload inpainter={inpainter} />
+                )}
+              </div>
+            </div>
+            <p className="field-note">
+              文字压在照片或花纹上时，用它照周围的样子把背景补上。它在本机的 CPU 上跑，一处要一两秒。不装也能用，只是那些地方会糊。
+            </p>
+            <label className="field">
+              <span>模型重画</span>
+              <select
+                value={redrawer?.id ?? ""}
+                onChange={(event) => {
+                  const next = redrawers.find((profile) => profile.id === event.target.value);
+                  const models = next && REDRAW_MODELS[next.provider];
+                  onChange({ redraw: { profileId: next?.id ?? null, model: models?.[0] ?? "" } });
+                }}
+              >
+                <option value="">不用</option>
+                {redrawers.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {redrawer && (
+              <label className="field">
+                <span>图像模型</span>
+                <input
+                  type="text"
+                  list="redraw-models"
+                  spellCheck={false}
+                  value={settings.redraw.model}
+                  onChange={(event) => onChange({ redraw: { ...settings.redraw, model: event.target.value } })}
+                />
+                <datalist id="redraw-models">
+                  {REDRAW_MODELS[redrawer.provider]?.map((model) => <option key={model} value={model} />)}
+                </datalist>
+              </label>
+            )}
+            <p className="field-note">
+              让 OpenAI 或 Google 的图像模型照着译文重画整张图，艺术字和复杂的背景会更自然。选了服务，译图下面才有“模型重画”的按钮，点了才会把整张图发出去，按张收费。
+            </p>
+            {redrawer && !hasKey(redrawer) && <p className="field-note">{redrawer.name} 还没有填密钥，填好之前用不了。</p>}
+          </section>
+        )}
 
         <section className="settings-section">
           <h3>词条还是整段</h3>
