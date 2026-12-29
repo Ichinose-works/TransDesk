@@ -722,7 +722,7 @@ export function TranslatorWindow(props: Props) {
   const redrawProfile = settings.profiles.find((profile) => profile.id === settings.redraw.profileId);
   const redrawer =
     redrawProfile && REDRAW_MODELS[redrawProfile.provider] && settings.redraw.model.trim() && hasKey(redrawProfile)
-      ? { ...redrawProfile, model: settings.redraw.model.trim() }
+      ? { ...redrawProfile, model: settings.redraw.model.trim(), fast: false }
       : null;
 
   const wide = settings.layout === "wide";

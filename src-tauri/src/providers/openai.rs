@@ -34,6 +34,9 @@ pub fn body(connection: &Connection, prompt: &Prompt) -> AppResult<Value> {
     if let Some(effort) = effort {
         body["reasoning"] = json!({ "effort": effort });
     }
+    if connection.fast {
+        body["service_tier"] = json!("fast");
+    }
     Ok(body)
 }
 
@@ -100,6 +103,14 @@ mod tests {
         assert!(body(&conn, &prompt(false)).unwrap().get("reasoning").is_none());
         let conn = connection(Provider::Openai, "m", Effort::None);
         assert_eq!(body(&conn, &prompt(false)).unwrap()["reasoning"]["effort"], "minimal");
+    }
+
+    #[test]
+    fn fast_is_sent_only_when_asked_for() {
+        let mut conn = connection(Provider::Openai, "m", Effort::Default);
+        assert!(body(&conn, &prompt(false)).unwrap().get("service_tier").is_none());
+        conn.fast = true;
+        assert_eq!(body(&conn, &prompt(false)).unwrap()["service_tier"], "fast");
     }
 
     #[test]

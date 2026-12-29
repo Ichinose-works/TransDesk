@@ -1,4 +1,4 @@
-import { isOwnService } from "../models/catalog";
+import { isOwnService, usesFast } from "../models/catalog";
 import type { Effort, ModelProfile, Provider, TargetLang } from "../types";
 
 export const TARGET_OPTIONS: { value: TargetLang; short: string; long: string }[] = [
@@ -104,6 +104,7 @@ export function defaultProfiles(): ModelProfile[] {
     baseUrl: preset.baseUrl,
     model: preset.model,
     effort: preset.effort,
+    fast: false,
     connectionFile: "",
     keepAlive: "",
     context: 0,
@@ -125,7 +126,7 @@ export function lacksKey(profile: ModelProfile): boolean {
 }
 
 export function profileLabel(profile: ModelProfile): string {
-  return profile.model ? `${profile.name} · ${profile.model}` : profile.name;
+  return [profile.name, profile.model, usesFast(profile) && "Fast"].filter(Boolean).join(" · ");
 }
 
 export function reason(err: unknown): string {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { hasFast } from "../models/catalog";
 import type { ModelLists } from "../models/modelLists";
 import type { Effort, ModelProfile, Provider, Settings, SettingsServices, TargetLang } from "../types";
 import { ModelPicker } from "./ModelPicker";
@@ -128,12 +129,13 @@ function ProfileCard(props: {
 
   const changeProvider = (provider: Provider) => {
     const next = presetFor(provider);
-    // 换接口类型时，地址、模型名和思考强度跟着换成那一类的预填值。
+    // 换接口类型时，地址、模型名和思考强度跟着换成那一类的预填值，更贵的 Fast 也关掉。
     onPatch({
       provider,
       baseUrl: next.baseUrl,
       model: next.model,
       effort: next.effort,
+      fast: false,
       connectionFile: "",
       keepAlive: "",
       context: 0
@@ -319,6 +321,24 @@ function ProfileCard(props: {
         </select>
       </label>
 
+      {(profile.provider === "openai" || profile.provider === "anthropic") && (
+        <>
+          <label className="field">
+            <span>速度</span>
+            <select
+              value={profile.fast ? "fast" : "standard"}
+              onChange={(event) => onPatch({ fast: event.target.value === "fast" })}
+            >
+              <option value="standard">普通</option>
+              <option value="fast">Fast（出字更快，价格一般翻倍）</option>
+            </select>
+          </label>
+          {profile.fast && profile.model && !hasFast(profile.provider, profile.model) && (
+            <p className="field-note">{profile.model} 没有 Fast，会按普通速度请求。</p>
+          )}
+        </>
+      )}
+
       {ollama && (
         <>
           <label className="field">
@@ -414,6 +434,7 @@ export function SettingsPanel({ settings, services, lists, inpainter, notice, on
       baseUrl: preset.baseUrl,
       model: preset.model,
       effort: preset.effort,
+      fast: false,
       connectionFile: "",
       keepAlive: "",
       context: 0,

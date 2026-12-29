@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelInfo, Provider } from "../types";
-import { catalog, sameModel } from "./catalog";
+import { catalog, hasFast, sameModel } from "./catalog";
 
 const models = (...ids: string[]): ModelInfo[] => ids.map((id) => ({ id }));
 const shown = (list: ModelInfo[], provider: Provider) =>
@@ -89,6 +89,19 @@ describe("catalog：默认只列适合翻译的，其余收起但不丢", () => 
       "gemini-4-x",
       "gemma-9"
     ]);
+  });
+});
+
+describe("hasFast：没有 Fast 的型号按普通速度请求", () => {
+  it("OpenAI 只排除没有 Fast 价的和微调的，新型号当作有", () => {
+    const fast = (id: string) => hasFast("openai", id);
+    expect(["gpt-6.2-astra", "gpt-9-new", "gpt-5.4-2026-03-05"].every(fast)).toBe(true);
+    expect(["gpt-5.5-pro", "gpt-5.4-nano-2026-03-17", "ft:gpt-4.1:team::abc"].some(fast)).toBe(false);
+  });
+
+  it("Claude 只认列明的，别的发过去会报错", () => {
+    expect(hasFast("anthropic", "claude-opus-5-5")).toBe(true);
+    expect(["claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5"].some((id) => hasFast("anthropic", id))).toBe(false);
   });
 });
 

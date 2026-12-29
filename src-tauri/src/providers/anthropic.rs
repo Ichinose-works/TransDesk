@@ -61,6 +61,10 @@ pub fn body(connection: &Connection, prompt: &Prompt) -> AppResult<Value> {
     if uses_fallback(connection) {
         body["fallbacks"] = json!("default");
     }
+    // 回退到没有 Fast 的模型时，服务端会自己按普通速度跑。
+    if connection.fast {
+        body["speed"] = json!("fast");
+    }
     Ok(body)
 }
 

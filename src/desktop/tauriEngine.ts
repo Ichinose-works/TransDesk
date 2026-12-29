@@ -1,7 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Engine } from "../engine";
+import { usesFast } from "../models/catalog";
 import { alone, readPieces, unchanged } from "../picture/pieces";
-import type { Entry, SpanExplanation } from "../types";
+import type { Entry, ModelProfile, SpanExplanation } from "../types";
 
 type StreamEvent = { type: "delta"; text: string };
 
@@ -55,16 +56,20 @@ async function stream(
   return done;
 }
 
+/** 后端照 fast 发请求，不再看型号，所以在这里先对好。 */
+const outgoing = (model: ModelProfile): ModelProfile => ({ ...model, fast: usesFast(model) });
+
 /** 桌面版的引擎：请求都交给 Tauri 后端，密钥不经过界面。 */
 export const tauriEngine: Engine = {
   async translate(req, onDelta, signal) {
-    const { model: profile, text, target } = req;
-    const done = await stream("translate", { profile, text, target }, onDelta, signal);
+    const { model, text, target } = req;
+    const done = await stream("translate", { profile: outgoing(model), text, target }, onDelta, signal);
     return { truncated: done.truncated };
   },
 
   async translatePieces(req, onProgress, signal) {
-    const { model: profile, pieces, target } = req;
+    const { pieces, target } = req;
+    const profile = outgoing(req.model);
     const outputs: (string | undefined)[] = pieces.map(() => undefined);
     const missing = () => pieces.flatMap((piece, index) => (piece !== "" && outputs[index] === undefined ? [index] : []));
     const ask = async (only: number[]) => {
@@ -107,13 +112,13 @@ export const tauriEngine: Engine = {
   },
 
   lookup(req, signal) {
-    return call<Entry>("lookup", { profile: req.model, term: req.term, target: req.target }, signal);
+    return call<Entry>("lookup", { profile: outgoing(req.model), term: req.term, target: req.target }, signal);
   },
 
   explain(req, signal) {
     return call<SpanExplanation>(
       "explain",
-      { profile: req.model, text: req.text, start: req.start, end: req.end, translation: req.translation },
+      { profile: outgoing(req.model), text: req.text, start: req.start, end: req.end, translation: req.translation },
       signal
     );
   },

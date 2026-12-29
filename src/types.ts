@@ -27,6 +27,8 @@ export interface ModelProfile {
   baseUrl: string;
   model: string;
   effort: Effort;
+  /** 只对 OpenAI 和 Anthropic 有用：请求 Fast，出字更快，也更贵。型号有没有 Fast 见 usesFast。 */
+  fast: boolean;
   /** 可选：一个含 base_url 和 api_key 的 JSON 文件。填了就从它读地址和密钥。 */
   connectionFile: string;
   /** 只对 Ollama 有用：用完以后模型在显存里留多久。空着跟随 Ollama 的设置。 */
