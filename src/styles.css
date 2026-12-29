@@ -1091,21 +1091,24 @@ html.desktop .win {
 .collocations {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 4px 16px;
+  align-items: start;
+  gap: 6px 16px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* 一行放不下时，释义整个换到短语下面，不挤成一字一行。 */
 .collocations li {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 0 8px;
+  overflow-wrap: anywhere;
 }
 
 .collocation-phrase {
   font: 14.5px/1.6 var(--font-read);
-  white-space: nowrap;
 }
 
 .collocation-gloss {
