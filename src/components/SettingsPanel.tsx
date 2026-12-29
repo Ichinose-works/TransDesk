@@ -10,6 +10,7 @@ import {
   PROVIDER_PRESETS,
   TARGET_OPTIONS,
   decisionModelName,
+  hasKey,
   presetFor
 } from "./labels";
 import { describeStatus, looksLikeOllama, suggestModel } from "./ollama";
@@ -19,7 +20,7 @@ interface Props {
   services: SettingsServices;
   lists: ModelLists;
   notice?: string | null;
-  onChange(next: Settings): void;
+  onChange(change: (current: Settings) => Settings): void;
   onClose(): void;
 }
 
@@ -114,6 +115,15 @@ function ProfileCard(props: {
   model.current = profile.model;
   /** 问到第几次了。换了地址或接口类型、又问了一次，之前那次的答复就不要了。 */
   const checks = useRef(0);
+  const [saving, setSaving] = useState(false);
+  const clearButton = useRef<HTMLButtonElement>(null);
+  const edit = useRef(0);
+  useEffect(() => {
+    edit.current += 1;
+    setKeyDraft("");
+    setKeyNote(null);
+    setStatus(null);
+  }, [profile.provider, profile.baseUrl, profile.connectionFile]);
 
   const changeProvider = (provider: Provider) => {
     const next = presetFor(provider);
@@ -130,28 +140,25 @@ function ProfileCard(props: {
     setStatus(null);
   };
 
-  const saveKey = async () => {
+  const changeKey = async (action: "save" | "bind" | "clear") => {
     const key = keyDraft.trim();
-    if (!key) return;
+    if (saving || (action === "save" && !key)) return;
+    const started = edit.current;
+    setSaving(true);
     try {
-      await services.saveKey(profile.id, key);
+      let keyTarget = null;
+      if (action === "clear") await services.deleteKey(profile.id);
+      else if (action === "bind") keyTarget = await services.bindLegacyKey(profile);
+      else keyTarget = await services.saveKey(profile, key);
       lists.forget(profile.id);
+      onPatch({ keyTarget });
+      if (started !== edit.current) return;
       setKeyDraft("");
-      setKeyNote("密钥已存进 Windows 凭据库。");
-      onPatch({ hasKey: true });
+      setKeyNote(action === "clear" ? "密钥已清除。" : "密钥已绑定到这个接口和地址。");
     } catch (err) {
-      setKeyNote(`密钥没存上：${reason(err)}`);
-    }
-  };
-
-  const removeKey = async () => {
-    try {
-      await services.deleteKey(profile.id);
-      lists.forget(profile.id);
-      setKeyNote("密钥已清除。");
-      onPatch({ hasKey: false });
-    } catch (err) {
-      setKeyNote(`密钥没清掉：${reason(err)}`);
+      if (started === edit.current) setKeyNote(reason(err));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -177,6 +184,7 @@ function ProfileCard(props: {
 
   useEffect(() => {
     if (!ollama) return;
+    setStatus(null);
     // 地址是一个字一个字打进来的，停下来再问。
     const timer = window.setTimeout(() => void checkOllama(), 400);
     return () => {
@@ -184,9 +192,9 @@ function ProfileCard(props: {
       window.clearTimeout(timer);
       setChecking(false);
     };
-    // 只在换了地址时重新问。
+    // 地址或账号变了，旧答复里的状态和推荐型号也作废。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ollama, profile.baseUrl]);
+  }, [ollama, profile.baseUrl, profile.keyTarget]);
 
   return (
     <div className="profile">
@@ -347,39 +355,44 @@ function ProfileCard(props: {
               <input
                 type="password"
                 value={keyDraft}
-                placeholder={profile.hasKey ? "已保存，要换就粘贴新的" : preset.keyHint}
+                disabled={saving}
+                placeholder={hasKey(profile) ? "已保存，要换就粘贴新的" : preset.keyHint}
                 autoComplete="off"
                 aria-label="密钥"
                 onChange={(event) => setKeyDraft(event.target.value)}
-                onBlur={saveKey}
+                onBlur={(event) => {
+                  if (!clearButton.current || event.relatedTarget !== clearButton.current) void changeKey("save");
+                }}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") void saveKey();
+                  if (event.key === "Enter") event.currentTarget.blur();
                 }}
               />
-              {profile.hasKey && (
-                <button type="button" className="ghost-button" onClick={removeKey}>
+              {profile.keyTarget && (
+                <button ref={clearButton} type="button" className="ghost-button" disabled={saving} onClick={() => void changeKey("clear")}>
                   清除
                 </button>
               )}
             </div>
           </div>
-          <p className="field-note">{keyNote ?? "密钥存进 Windows 凭据库，不写进配置文件。"}</p>
+          <p className="field-note">
+            {keyNote ?? (profile.keyTarget === "legacy"
+              ? "旧版密钥没有记录用途，已暂停使用。请先核对接口和地址。"
+              : profile.keyTarget && !hasKey(profile)
+                ? "已存的密钥只用于原来的接口和地址。填新密钥会替换它。"
+                : "密钥保存在 Windows 凭据库，只用于这个接口和地址。")}
+          </p>
+          {profile.keyTarget === "legacy" && !keyDraft && (
+            <button type="button" className="link-button" disabled={saving} onClick={() => void changeKey("bind")}>
+              确认将旧密钥用于 {preset.label}（{profile.baseUrl}）
+            </button>
+          )}
         </>
       )}
     </div>
   );
 }
 
-export function SettingsPanel({ settings, services, lists, notice, onChange: emit, onClose }: Props) {
-  // 存密钥这类改动要等后端答复才落下来，其间别处可能又改了设置。
-  // 所以每次都在最新的那份上改，不用渲染时拿到的旧值，免得把中间的改动盖回去。
-  const latest = useRef(settings);
-  latest.current = settings;
-  const update = (change: (current: Settings) => Settings) => {
-    const next = change(latest.current);
-    latest.current = next;
-    emit(next);
-  };
+export function SettingsPanel({ settings, services, lists, notice, onChange: update, onClose }: Props) {
   const onChange = (patch: Partial<Settings>) => update((current) => ({ ...current, ...patch }));
 
   const patchProfile = (id: string, patch: Partial<ModelProfile>) =>
@@ -401,7 +414,7 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: emi
       connectionFile: "",
       keepAlive: "",
       context: 0,
-      hasKey: false
+      keyTarget: null
     };
     update((current) => ({
       ...current,
@@ -561,7 +574,7 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: emi
               {deciders.length === 0 && (
                 <p className="field-note">上面还没有 OpenAI 或 Google 的服务，决策模型用不了。</p>
               )}
-              {decider && !decider.hasKey && (
+              {decider && !hasKey(decider) && (
                 <p className="field-note">{decider.name} 还没有填密钥，填好之前按规则判断。</p>
               )}
             </>

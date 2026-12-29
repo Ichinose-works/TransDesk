@@ -19,6 +19,8 @@ interface Source {
 interface Slot {
   profileId: string;
   scope: string | null;
+  check: number;
+  verifying: boolean;
   state: ListState;
   request: Promise<void> | null;
 }
@@ -68,30 +70,49 @@ export class ModelLists {
   snapshot = () => this.version;
 
   get(profile: ModelProfile): ListState {
-    return this.slots.get(slotKey(profile))?.state ?? EMPTY;
+    const slot = this.slots.get(slotKey(profile));
+    return slot && !slot.verifying ? slot.state : EMPTY;
   }
 
   /** 只取本机存着的，不联网。 */
   async restore(profile: ModelProfile): Promise<Slot | null> {
     const key = slotKey(profile);
-    const slot = this.slots.get(key) ?? { profileId: profile.id, scope: null, state: EMPTY, request: null };
+    const slot = this.slots.get(key) ?? {
+      profileId: profile.id, scope: null, state: EMPTY, request: null, check: 0, verifying: false
+    };
     this.slots.set(key, slot);
     this.latest.set(profile.id, slot);
+    const check = ++slot.check;
+    const current = () => this.slots.get(key) === slot && slot.check === check;
+    // 同一路径的连接文件也可能换过账号，核实之前不要显示上次的列表。
+    if (profile.connectionFile.trim() && slot.state.models) {
+      slot.verifying = true;
+      this.changed();
+    }
     try {
       const scope = await this.source.modelScope(profile);
+      if (!current()) return null;
       if (slot.scope !== scope) {
-        slot.scope = scope;
-        slot.request = null;
-        this.update(slot, { ...EMPTY, ...this.load(profile.id, scope) });
+        return this.replace(key, slot, scope, { ...EMPTY, ...this.load(profile.id, scope) });
+      }
+      if (slot.verifying) {
+        slot.verifying = false;
+        this.changed();
       }
       return slot;
     } catch (err) {
-      // 连是哪个账号都不知道，存着的也不能用。
-      slot.scope = null;
-      slot.request = null;
-      this.update(slot, { ...EMPTY, error: reason(err) });
+      if (current()) this.replace(key, slot, null, { ...EMPTY, error: reason(err) });
       return null;
     }
+  }
+
+  /** 换账号就换一格，即使稍后切回同一账号，最早的请求也写不回来。 */
+  private replace(key: string, old: Slot, scope: string | null, state: ListState): Slot {
+    const slot = { ...old, scope, state, verifying: false, request: null };
+    this.slots.set(key, slot);
+    if (this.latest.get(old.profileId) === old) this.latest.set(old.profileId, slot);
+    this.changed();
+    return slot;
   }
 
   /** 打开列表时用：有存着的先给，没有或者过期了才联网。 */
@@ -120,27 +141,46 @@ export class ModelLists {
   }
 
   private fetch(profile: ModelProfile, slot: Slot): Promise<void> {
+    if (this.slots.get(slotKey(profile)) !== slot) return Promise.resolve();
     // 同一格已经在取了就等那一次。
     slot.request ??= this.request(profile, slot);
     return slot.request;
   }
 
   private async request(profile: ModelProfile, slot: Slot): Promise<void> {
-    const asked = slot.scope;
+    const key = slotKey(profile);
+    const current = () => this.slots.get(key) === slot;
     this.update(slot, { ...slot.state, loading: true, error: null });
-    try {
-      const { scope, models } = await this.source.listModels(profile);
-      if (slot.scope !== asked) return;
-      const at = this.now();
-      slot.scope = scope;
-      slot.request = null;
-      this.update(slot, { models, at, loading: false, error: null });
-      if (this.latest.get(profile.id) === slot) this.save(profile.id, { scope, at, models });
-    } catch (err) {
-      if (slot.scope !== asked) return;
-      slot.request = null;
-      this.update(slot, { ...slot.state, loading: false, error: reason(err) });
+    const reply = await this.source.listModels(profile).catch((err: unknown) => ({ error: reason(err) }));
+    if (!current()) return;
+
+    // 请求期间，外部程序可以直接换掉连接文件。失败时也只能沿用同一账号的缓存。
+    if (profile.connectionFile.trim()) {
+      try {
+        const now = await this.source.modelScope(profile);
+        if (!current()) return;
+        if (now !== slot.scope) {
+          this.replace(key, slot, now, { ...EMPTY, ...this.load(profile.id, now), error: "连接已变更，请刷新列表。" });
+          return;
+        }
+      } catch (err) {
+        if (current()) this.replace(key, slot, null, { ...EMPTY, error: reason(err) });
+        return;
+      }
     }
+    slot.request = null;
+    if ("error" in reply) {
+      this.update(slot, { ...slot.state, loading: false, error: reply.error });
+      return;
+    }
+    const { scope, models } = reply;
+    if (scope !== slot.scope) {
+      this.replace(key, slot, null, { ...EMPTY, error: "连接已变更，请刷新列表。" });
+      return;
+    }
+    const at = this.now();
+    this.update(slot, { models, at, loading: false, error: null });
+    if (this.latest.get(profile.id) === slot) this.save(profile.id, { scope, at, models });
   }
 
   private update(slot: Slot, state: ListState) {

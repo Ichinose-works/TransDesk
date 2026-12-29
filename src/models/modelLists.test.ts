@@ -12,7 +12,7 @@ const profile = (patch: Partial<ModelProfile> = {}): ModelProfile => ({
   connectionFile: "",
   keepAlive: "",
   context: 0,
-  hasKey: true,
+  keyTarget: { provider: "openai", baseUrl: "https://a.example/v1" },
   ...patch
 });
 
@@ -140,6 +140,86 @@ describe("ModelLists：先给存着的，再按需更新", () => {
     waiting.shift()!.reply(["private-two"]);
     await second;
     expect([visible(lists, service), world.requests]).toEqual([["private-two"], 3]);
+  });
+
+  it("第一次查账号的结果晚到，不能覆盖第二次已经拿到的列表", async () => {
+    const pending: ((value: string) => void)[] = [];
+    const lists = new ModelLists({
+      modelScope: () => new Promise((resolve) => pending.push(resolve)),
+      listModels: async () => ({ scope: "two", models: [{ id: "private-two" }] })
+    }, () => null);
+    const service = profile();
+    const early = lists.restore(service);
+    const late = lists.open(service);
+    pending[1]("two");
+    await late;
+    pending[0]("one");
+    await early;
+    expect(lists.get(service).models).toEqual([{ id: "private-two" }]);
+  });
+
+  it("还在查账号时就清除了服务，不再向它发请求", async () => {
+    const { world, start, settle } = setup();
+    const service = profile();
+    const lists = start();
+    const opening = lists.open(service);
+    lists.forget(service.id);
+    await settle();
+    expect(world.requests).toBe(0);
+    await opening;
+  });
+
+  it("连接文件在请求期间换了账号，旧答复不能显示或存盘", async () => {
+    const { waiting, world, disk, start, settle, visible } = setup();
+    const service = profile({ provider: "compatible", connectionFile: "fixture.json" });
+    const lists = start();
+    const slow = lists.open(service);
+    await settle();
+    world.key = "two";
+    waiting.shift()!.reply(["private-one"]);
+    await slow;
+    expect([visible(lists, service), disk.size]).toEqual([null, 0]);
+    const next = lists.open(service);
+    await settle();
+    waiting.shift()!.reply(["private-two"]);
+    await next;
+    expect(visible(lists, service)).toEqual(["private-two"]);
+  });
+
+  it("核实连接文件时暂时隐藏列表，换账号后即使刷新失败也不显示原列表", async () => {
+    const { waiting, world, start, settle, visible } = setup();
+    const service = profile({ provider: "compatible", connectionFile: "fixture.json" });
+    const lists = start();
+    const first = lists.open(service);
+    await settle();
+    waiting.shift()!.reply(["private-one"]);
+    await first;
+    const slow = lists.refresh(service);
+    expect(visible(lists, service)).toBeNull();
+    await settle();
+    expect(visible(lists, service)).toEqual(["private-one"]);
+    world.key = "two";
+    waiting.shift()!.fail("offline");
+    await slow;
+    expect(visible(lists, service)).toBeNull();
+  });
+
+  it("切走再切回同一账号，最早的刷新不覆盖新结果", async () => {
+    const { waiting, world, start, settle, visible } = setup();
+    const service = profile();
+    const lists = start();
+    const slow = lists.open(service);
+    await settle();
+    world.key = "two";
+    await lists.restore(service);
+    world.key = "one";
+    const fast = lists.open(service);
+    await settle();
+    waiting.pop()!.reply(["new"]);
+    await fast;
+    waiting.shift()!.reply(["stale"]);
+    await slow;
+    expect(visible(lists, service)).toEqual(["new"]);
   });
 
   it("清了密钥或删掉服务，内存里和存着的都清掉，迟到的回答也写不回来", async () => {

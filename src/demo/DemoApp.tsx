@@ -9,7 +9,12 @@ const isDemoGap = (err: unknown) => err instanceof NoSampleError;
 /** Demo 里不存密钥，模型列表也是写好的。 */
 const demoServices: SettingsServices = {
   demo: true,
-  async saveKey() {},
+  async saveKey(profile) {
+    return { provider: profile.provider, baseUrl: profile.baseUrl.trim().replace(/\/+$/, "") };
+  },
+  async bindLegacyKey() {
+    throw new Error("示例没有旧版密钥。");
+  },
   async deleteKey() {},
   async listModels(profile) {
     await new Promise((resolve) => window.setTimeout(resolve, 500));

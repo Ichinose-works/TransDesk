@@ -107,13 +107,21 @@ export function defaultProfiles(): ModelProfile[] {
     connectionFile: "",
     keepAlive: "",
     context: 0,
-    hasKey: false
+    keyTarget: null
   }));
+}
+
+/** 只决定界面如何提示。实际发请求时，后端会独立核对凭据库里的绑定。 */
+export function hasKey(profile: ModelProfile): boolean {
+  const target = profile.keyTarget;
+  return profile.connectionFile.trim() !== "" ||
+    (!!target && target !== "legacy" && target.provider === profile.provider &&
+      target.baseUrl === profile.baseUrl.trim().replace(/\/+$/, ""));
 }
 
 /** 云端三家没有密钥就用不了。 */
 export function lacksKey(profile: ModelProfile): boolean {
-  return !isOwnService(profile.provider) && !profile.hasKey;
+  return !isOwnService(profile.provider) && !hasKey(profile);
 }
 
 export function profileLabel(profile: ModelProfile): string {

@@ -215,14 +215,12 @@ pub fn sanitize(mut settings: Settings) -> Settings {
     settings
 }
 
-/// 给界面看的设置：在每个服务上补一项 hasKey，密钥本身不出后端。
+/// 给界面看的设置：只告诉界面密钥适用的接口和地址，密钥本身不出后端。
 pub fn view(settings: &Settings, service: &str) -> Value {
     let mut value = serde_json::to_value(settings).unwrap_or(Value::Null);
     if let Some(items) = value.get_mut("profiles").and_then(Value::as_array_mut) {
         for (item, profile) in items.iter_mut().zip(&settings.profiles) {
-            let has_key =
-                !profile.connection_file.is_empty() || secrets::exists(service, &profile.id);
-            item["hasKey"] = Value::Bool(has_key);
+            item["keyTarget"] = secrets::target(service, &profile.id).unwrap_or(Value::Null);
         }
     }
     value
@@ -331,6 +329,6 @@ mod tests {
         settings.profiles = vec![profile("a", Provider::Openai)];
         save(directory.path(), &settings).unwrap();
         let raw = fs::read_to_string(directory.path().join(FILE_NAME)).unwrap();
-        assert!(!raw.contains("hasKey"));
+        assert!(!raw.contains("keyTarget"));
     }
 }

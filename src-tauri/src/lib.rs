@@ -167,6 +167,7 @@ pub fn run() {
             commands::load_settings,
             commands::save_settings,
             commands::set_profile_key,
+            commands::bind_legacy_key,
             commands::delete_profile_key,
             commands::list_models,
             commands::model_scope,

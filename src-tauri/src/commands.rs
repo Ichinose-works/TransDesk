@@ -106,10 +106,18 @@ pub async fn save_settings(
 #[tauri::command]
 pub async fn set_profile_key(
     state: State<'_, AppState>,
-    profile_id: String,
+    profile: Profile,
     key: String,
-) -> Result<(), String> {
-    secrets::set(&state.service, &profile_id, &key).map_err(message)
+) -> Result<secrets::KeyTarget, String> {
+    secrets::set(&state.service, &profile, &key).map_err(message)
+}
+
+#[tauri::command]
+pub async fn bind_legacy_key(
+    state: State<'_, AppState>,
+    profile: Profile,
+) -> Result<secrets::KeyTarget, String> {
+    secrets::bind_legacy(&state.service, &profile).map_err(message)
 }
 
 #[tauri::command]

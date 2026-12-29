@@ -13,6 +13,12 @@ export type Layout = "wide" | "compact";
 /** 这次输入按什么处理。auto 由规则（和决策模型）判断。 */
 export type ModeChoice = "auto" | "entry" | "translate";
 
+/** 来自 Windows 凭据库的绑定信息。旧版没有记录密钥适用的接口和地址。 */
+export interface KeyTarget {
+  provider: Provider;
+  baseUrl: string;
+}
+
 /** 一个模型服务。 */
 export interface ModelProfile {
   id: string;
@@ -27,8 +33,7 @@ export interface ModelProfile {
   keepAlive: string;
   /** 只对 Ollama 有用：上下文长度，0 是按原文长短自动定。 */
   context: number;
-  /** 密钥本身不进前端状态，界面只知道有没有存。 */
-  hasKey: boolean;
+  keyTarget: KeyTarget | "legacy" | null;
 }
 
 /** 拿不准是词条还是整段时，要不要问云端的决策模型。 */
@@ -168,7 +173,8 @@ export interface ModelListing {
 /** 设置面板和模型选择器要用到、但不属于“问模型”的那些操作。Demo 和桌面版各有一份实现。 */
 export interface SettingsServices {
   demo: boolean;
-  saveKey(profileId: string, key: string): Promise<void>;
+  saveKey(profile: ModelProfile, key: string): Promise<KeyTarget>;
+  bindLegacyKey(profile: ModelProfile): Promise<KeyTarget>;
   deleteKey(profileId: string): Promise<void>;
   listModels(profile: ModelProfile): Promise<ModelListing>;
   /** 这个服务现在连的是哪个账号，不联网。地址或密钥变了，结果就变。 */
