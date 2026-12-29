@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, RefreshCw, TriangleAlert } from "lucide-react";
 import { catalog, isOwnService, sameModel, type CatalogItem } from "../models/catalog";
 import type { ModelLists } from "../models/modelLists";
@@ -61,15 +61,16 @@ export function ModelPicker({ profiles, current, lists, scopeNote, onPick, onMan
 
   // 展开的服务才联网取列表。搜索要翻遍各家，所以那时都取；其余的只看本机存着的。
   // 设置里填完密钥直接点开时，密钥可能还没存好，所以存好以后要再来一遍。
-  const locks = profiles.map(lacksKey).join();
-  useEffect(() => {
+  const sources = JSON.stringify(profiles.map((p) => [p.id, p.provider, p.baseUrl, p.connectionFile, lacksKey(p)]));
+  // 在菜单绘制前就隐藏还没确认账号的连接文件缓存。
+  useLayoutEffect(() => {
     if (!open) return;
     for (const profile of profiles) {
       if (lacksKey(profile)) continue;
       void (searching || expanded.includes(profile.id) ? lists.open(profile) : lists.restore(profile));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, searching, expanded, locks, lists.forgotten]);
+  }, [open, searching, expanded, sources, lists.forgotten]);
 
   const currentList = lists.get(current).models;
   const ready = currentList !== null;

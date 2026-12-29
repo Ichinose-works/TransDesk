@@ -275,7 +275,7 @@ export const SAMPLE_PROFILES: ModelProfile[] = [
     connectionFile: "",
     keepAlive: "",
     context: 0,
-    hasKey: true
+    keyTarget: { provider: "openai", baseUrl: "https://api.example.com/v1" }
   },
   {
     id: "local-sample",
@@ -287,7 +287,7 @@ export const SAMPLE_PROFILES: ModelProfile[] = [
     connectionFile: "",
     keepAlive: "",
     context: 0,
-    hasKey: false
+    keyTarget: null
   }
 ];
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { TranslatorWindow, type IncomingPicture } from "../components/TranslatorWindow";
-import { defaultProfiles } from "../components/labels";
+import { defaultProfiles, hasKey } from "../components/labels";
 import { suggestModel } from "../components/ollama";
 import type { Layout, ModelProfile, Settings, SettingsServices } from "../types";
 import { tauriEngine } from "./tauriEngine";
@@ -24,7 +24,8 @@ const SAVE_DELAY = 300;
 
 const services: SettingsServices = {
   demo: false,
-  saveKey: (profileId, key) => invoke("set_profile_key", { profileId, key }),
+  saveKey: (profile, key) => invoke("set_profile_key", { profile, key }),
+  bindLegacyKey: (profile) => invoke("bind_legacy_key", { profile }),
   deleteKey: (profileId) => invoke("delete_profile_key", { profileId }),
   listModels: (profile) => invoke("list_models", { profile }),
   modelScope: (profile) => invoke("model_scope", { profile }),
@@ -102,13 +103,14 @@ export default function DesktopApp() {
     const current = latest.current;
     if (!local || !model || !current) return;
     // 等答复的时候可能已经自己选了。
-    if (current.profiles.find((profile) => profile.id === local.id)?.model !== "") return;
+    const now = current.profiles.find((profile) => profile.id === local.id);
+    if (!now || now.model || now.provider !== local.provider || now.baseUrl !== local.baseUrl || now.keyTarget) return;
     const active = current.profiles.find((profile) => profile.id === current.activeProfileId);
     change(
       {
         ...current,
         profiles: current.profiles.map((profile) => (profile.id === local.id ? { ...profile, model } : profile)),
-        activeProfileId: active?.hasKey ? current.activeProfileId : local.id
+        activeProfileId: active && hasKey(active) ? current.activeProfileId : local.id
       },
       true
     );

@@ -1,5 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { comboFromEvent } from "./SettingsPanel";
+import { defaultProfiles, hasKey, lacksKey } from "./labels";
+
+it("改接口或地址就不再提示已存密钥，切回原地址仍能用；旧版密钥要先确认", () => {
+  const cloud = defaultProfiles()[0];
+  const saved = { ...cloud, keyTarget: { provider: cloud.provider, baseUrl: cloud.baseUrl } };
+  expect(hasKey({ ...saved, baseUrl: ` ${cloud.baseUrl}/ ` })).toBe(true);
+  expect(lacksKey({ ...saved, baseUrl: `${cloud.baseUrl}/other` })).toBe(true);
+  expect(lacksKey({ ...saved, provider: "google" })).toBe(true);
+  expect(lacksKey({ ...saved, keyTarget: "legacy" })).toBe(true);
+  const local = { ...saved, provider: "ollama" as const };
+  expect(hasKey(local)).toBe(false);
+  expect(lacksKey(local)).toBe(false);
+  expect(hasKey({ ...local, provider: cloud.provider })).toBe(true);
+});
+
+it("清空连接文件或改用云端，文件不再算作已保存的密钥", () => {
+  const file = { ...defaultProfiles()[0], provider: "compatible" as const, connectionFile: "fixture.json" };
+  expect(hasKey(file)).toBe(true);
+  expect(hasKey({ ...file, connectionFile: "" })).toBe(false);
+  expect(lacksKey({ ...file, provider: "openai", connectionFile: "" })).toBe(true);
+});
 
 const press = (code: string, mods: Partial<{ ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) =>
   comboFromEvent({ ctrlKey: false, altKey: false, shiftKey: false, code, ...mods });

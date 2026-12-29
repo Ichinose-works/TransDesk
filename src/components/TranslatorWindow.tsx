@@ -34,7 +34,7 @@ import { SourceEditor } from "./SourceEditor";
 import { SourceImageBar } from "./SourceImageBar";
 import { useSourceImage, type ReadOptions } from "./useSourceImage";
 import { ModelLists } from "../models/modelLists";
-import { TARGET_OPTIONS, lacksKey, profileLabel } from "./labels";
+import { TARGET_OPTIONS, hasKey, lacksKey, profileLabel } from "./labels";
 
 type Mode = "entry" | "translate";
 
@@ -206,6 +206,14 @@ export function TranslatorWindow(props: Props) {
   // Demo 说好了刷新就没，列表也只放内存里。
   const [lists] = useState(() => new ModelLists(services, () => (services.demo ? null : window.localStorage)));
 
+  // 关掉设置后，存密钥的结果仍可能回来。只改最新设置里的绑定，别覆盖刚选的型号。
+  const latestSettings = useRef(settings);
+  latestSettings.current = settings;
+  const editSettings = (change: (current: Settings) => Settings) => {
+    latestSettings.current = change(latestSettings.current);
+    onSettingsChange(latestSettings.current);
+  };
+
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const runCtrl = useRef<AbortController | null>(null);
   const explainCtrl = useRef<AbortController | null>(null);
@@ -235,7 +243,7 @@ export function TranslatorWindow(props: Props) {
   const decider = useMemo(() => {
     if (!settings.decision.enabled || !engine.decide) return null;
     const profile = settings.profiles.find((item) => item.id === settings.decision.profileId);
-    if (!profile || !profile.hasKey) return null;
+    if (!profile || !hasKey(profile)) return null;
     return profile.provider === "openai" || profile.provider === "google" ? profile : null;
   }, [engine, settings.decision, settings.profiles]);
 
@@ -952,7 +960,7 @@ export function TranslatorWindow(props: Props) {
           services={services}
           lists={lists}
           notice={notice}
-          onChange={onSettingsChange}
+          onChange={editSettings}
           onClose={() => setSettingsOpen(false)}
         />
       )}

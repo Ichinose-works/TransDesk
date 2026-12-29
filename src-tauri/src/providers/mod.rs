@@ -60,7 +60,7 @@ pub fn resolve(profile: &Profile, service: &str) -> AppResult<Connection> {
     let (base_url, key) = if profile.connection_file.trim().is_empty() {
         (
             profile.base_url.clone(),
-            secrets::get(service, &profile.id)?,
+            secrets::get(service, profile)?,
         )
     } else {
         read_connection_file(&profile.connection_file)?
