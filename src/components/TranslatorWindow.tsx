@@ -31,7 +31,7 @@ import { ExplainCard, type ExplainView } from "./ExplainCard";
 import { SettingsPanel } from "./SettingsPanel";
 import { SourceEditor } from "./SourceEditor";
 import { SourceImageBar } from "./SourceImageBar";
-import { useSourceImage } from "./useSourceImage";
+import { useSourceImage, type ReadOptions } from "./useSourceImage";
 import { TARGET_OPTIONS, profileLabel } from "./labels";
 
 type Mode = "entry" | "translate";
@@ -78,6 +78,8 @@ interface Snapshot {
   text: string;
   run: Run;
   explain: Explain | null;
+  /** 那一段是从哪张图上认的。 */
+  image: ReadOptions | null;
 }
 
 interface StartOptions {
@@ -267,7 +269,7 @@ export function TranslatorWindow(props: Props) {
 
   const start = async (raw: string, options: StartOptions = {}) => {
     // 从词条里另起了一次，不再回到图上的那段。
-    if (back && !options.returnTo) source.drop();
+    if (imageAway && !options.returnTo) source.drop();
     abortAll();
     setStale(false);
     setExplain(null);
@@ -361,6 +363,8 @@ export function TranslatorWindow(props: Props) {
     inputRef.current?.focus();
   });
   const { image } = source;
+  /** 正在看词条，图是之前那一段的。词条开着时新来的图不算。 */
+  const imageAway = back !== null && image !== null && image.options === back.image;
 
   /** 粘贴、拖入或打开的图片。 */
   const openImages = (files: File[]) => {
@@ -550,7 +554,7 @@ export function TranslatorWindow(props: Props) {
   };
 
   const openEntry = (term: string) => {
-    const snapshot: Snapshot = { text, run, explain };
+    const snapshot: Snapshot = { text, run, explain, image: image?.options ?? null };
     setText(term);
     void start(term, { returnTo: snapshot, jump: true });
   };
@@ -641,15 +645,38 @@ export function TranslatorWindow(props: Props) {
         </span>
         <div className="win-actions">
           {ocr && (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="截图翻译"
-              title={`截图翻译（${settings.ocrHotkey}）`}
-              onClick={() => void ocr.capture()}
-            >
-              <Crop size={16} aria-hidden="true" />
-            </button>
+            <>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="截图翻译"
+                title={`截图翻译（${settings.ocrHotkey}）`}
+                onClick={() => void ocr.capture()}
+              >
+                <Crop size={16} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="打开图片"
+                title="打开图片，认出上面的字"
+                onClick={() => fileRef.current?.click()}
+              >
+                <ImageUp size={16} aria-hidden="true" />
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(event) => {
+                  const files = [...(event.target.files ?? [])];
+                  // 清掉，下次选同一个文件也会触发。
+                  event.target.value = "";
+                  openImages(files);
+                }}
+              />
+            </>
           )}
           <button
             type="button"
@@ -715,7 +742,7 @@ export function TranslatorWindow(props: Props) {
       <div className="win-body">
         <div className="pane source">
           {/* 去看词条时先收起来，回到那一段再出现。 */}
-          {image && !back && (
+          {image && !imageAway && (
             <SourceImageBar
               image={image}
               merged={settings.ocrMergeLines}
@@ -760,31 +787,6 @@ export function TranslatorWindow(props: Props) {
               <button type="button" className="ghost-button" onClick={() => requestExplain(pending)}>
                 解释选中部分
               </button>
-            )}
-            {ocr && (
-              <>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={(event) => {
-                    const files = [...(event.target.files ?? [])];
-                    // 清掉，下次选同一个文件也会触发。
-                    event.target.value = "";
-                    openImages(files);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="打开图片"
-                  title="打开图片，认出上面的字"
-                  onClick={() => fileRef.current?.click()}
-                >
-                  <ImageUp size={16} aria-hidden="true" />
-                </button>
-              </>
             )}
             {!empty && (
               <button

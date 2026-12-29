@@ -13,6 +13,7 @@ use std::{
 use image::RgbImage;
 use serde::Serialize;
 use tauri::{
+    image::Image,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, LogicalSize, Manager, WebviewWindow, WindowEvent,
@@ -22,7 +23,6 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutSt
 
 use crate::{
     capture::{self, Picked},
-    ocr,
     settings::{Layout, Settings},
     toast, AppState,
 };
@@ -88,7 +88,7 @@ struct Summon {
 
 #[derive(Clone, Serialize)]
 struct ClipboardImage {
-    /// 同一张图每次都一样，界面据此认出还是上次那张。
+    /// 界面据此认出还是上次那张，是就不来取。
     fingerprint: String,
 }
 
@@ -160,10 +160,11 @@ pub fn set_paste_on_summon(app: &AppHandle, enabled: bool) {
         .store(enabled, Ordering::Release);
 }
 
-/// 剪贴板里的图。没有图，或者读不出来，就是 None。
-pub fn clipboard_image(app: &AppHandle) -> Option<RgbImage> {
-    let image = app.clipboard().read_image().ok()?;
-    ocr::from_rgba(image.width(), image.height(), image.rgba().to_vec())
+/// 同一张图每次都一样。
+fn fingerprint(image: &Image) -> String {
+    let mut hasher = DefaultHasher::new();
+    (image.width(), image.height(), image.rgba()).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// 把窗口叫到前面。from_hotkey 时按设置带入剪贴板里的文字或图片。
@@ -191,11 +192,8 @@ pub fn summon(app: &AppHandle, from_hotkey: bool) {
         if look_for_image {
             // 大图要读一会儿，不耽误窗口出来。
             thread::spawn(move || {
-                let Some(image) = clipboard_image(&handle) else { return };
-                let mut hasher = DefaultHasher::new();
-                image.dimensions().hash(&mut hasher);
-                image.as_raw().hash(&mut hasher);
-                let fingerprint = format!("{:016x}", hasher.finish());
+                let Ok(image) = handle.clipboard().read_image() else { return };
+                let fingerprint = fingerprint(&image);
                 let _ = window.emit(CLIPBOARD_IMAGE_EVENT, ClipboardImage { fingerprint });
             });
         }

@@ -257,7 +257,10 @@ pub async fn open_image(state: State<'_, AppState>, request: Request<'_>) -> Res
 pub async fn open_clipboard_image(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let ticket = state.next_picture();
     let picture = in_background(move || {
-        desktop::clipboard_image(&app).ok_or_else(|| AppError::Input("剪贴板里的图片读不出来，重新复制一次。".into()))
+        let image = app.clipboard().read_image().ok();
+        image
+            .and_then(|image| ocr::from_rgba(image.width(), image.height(), image.rgba().to_vec()))
+            .ok_or_else(|| AppError::Input("剪贴板里的图片读不出来，重新复制一次。".into()))
     })
     .await?;
     state.set_picture(ticket, Some(picture));

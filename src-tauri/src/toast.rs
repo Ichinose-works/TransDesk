@@ -1,7 +1,10 @@
 //! 屏幕右下角的一句提示，过一会儿自己消失。不抢焦点，手上的事不会被打断。
 
 use std::{
-    sync::atomic::{AtomicIsize, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     thread,
 };
 
@@ -28,8 +31,16 @@ use crate::label::Screen;
 const CLASS_NAME: PCWSTR = w!("TransDeskToast");
 const VISIBLE_MS: u32 = 2500;
 
-/// 正显示着的那句，新的来了先关掉它。
-static CURRENT: AtomicIsize = AtomicIsize::new(0);
+static LAST_TICKET: AtomicU64 = AtomicU64::new(0);
+
+/// 正显示着的那句，新的来了先关掉它。每句在自己的线程上显示，先说的可能后到，
+/// 所以按说的先后编号，晚到的旧话不能顶掉新话。
+static CURRENT: Mutex<Shown> = Mutex::new(Shown { ticket: 0, window: 0 });
+
+struct Shown {
+    ticket: u64,
+    window: isize,
+}
 
 struct Toast {
     screen: Screen,
@@ -38,13 +49,23 @@ struct Toast {
 
 pub fn show(text: impl Into<String>) {
     let text = text.into();
+    let ticket = LAST_TICKET.fetch_add(1, Ordering::AcqRel) + 1;
     thread::spawn(move || {
         // 提示出不来不影响已经做完的事。
-        let _ = run(text);
+        let _ = run(ticket, text);
     });
 }
 
-fn run(text: String) -> windows::core::Result<()> {
+/// 轮到这一句了就登记上，返回要关掉的旧窗口。已经有更新的一句就是 None。
+fn take_turn(shown: &mut Shown, ticket: u64, window: isize) -> Option<isize> {
+    if shown.ticket > ticket {
+        return None;
+    }
+    shown.ticket = ticket;
+    Some(std::mem::replace(&mut shown.window, window))
+}
+
+fn run(ticket: u64, text: String) -> windows::core::Result<()> {
     // SAFETY: 窗口在这个线程上建、在这个线程上收消息。toast 活到消息循环结束，那时窗口已经销毁。
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -78,9 +99,17 @@ fn run(text: String) -> windows::core::Result<()> {
             None,
         )?;
         SetWindowLongPtrW(window, GWLP_USERDATA, &raw const toast as isize);
-        let previous = CURRENT.swap(window.0 as isize, Ordering::AcqRel);
-        if previous != 0 {
-            let _ = PostMessageW(Some(HWND(previous as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        // 锁用完就放：销毁窗口时窗口过程也要拿它。
+        let turn = CURRENT.lock().ok().and_then(|mut shown| take_turn(&mut shown, ticket, window.0 as isize));
+        match turn {
+            None => {
+                let _ = DestroyWindow(window);
+                return Ok(());
+            }
+            Some(0) => {}
+            Some(previous) => {
+                let _ = PostMessageW(Some(HWND(previous as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
         }
         SetTimer(Some(window), 1, VISIBLE_MS, None);
         let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
@@ -111,10 +140,28 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }
         WM_DESTROY => {
             SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-            let _ = CURRENT.compare_exchange(window.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
+            if let Ok(mut shown) = CURRENT.lock() {
+                if shown.window == window.0 as isize {
+                    shown.window = 0;
+                }
+            }
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_message_that_arrives_late_gives_way() {
+        let mut shown = Shown { ticket: 0, window: 0 };
+        assert_eq!(take_turn(&mut shown, 2, 20), Some(0));
+        assert_eq!(take_turn(&mut shown, 1, 10), None);
+        assert_eq!(take_turn(&mut shown, 3, 30), Some(20));
+        assert_eq!(shown.window, 30);
+    }
 }

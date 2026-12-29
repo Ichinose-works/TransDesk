@@ -17,6 +17,11 @@ export function SourceImageBar({ image, merged, onRewrap, onRotate, onDrop }: Pr
   const { status, preview, reading } = image;
   const reads = status === "reading";
 
+  // 放大着的时候又来了一张，别把新的结果盖住。
+  useEffect(() => {
+    if (preview === null) setOpen(false);
+  }, [preview]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {

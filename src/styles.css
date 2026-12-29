@@ -388,6 +388,27 @@ html.desktop .win {
   flex: 1;
 }
 
+/* 出现“解释选中部分”时一行要放得下；窗口再窄就换行。 */
+.pane.source .pane-foot {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.pane-foot button {
+  flex: none;
+  white-space: nowrap;
+}
+
+@container win (max-width: 759px) {
+  .pane.source .pane-foot:has(.ghost-button) .primary-button {
+    padding-right: 14px;
+  }
+
+  .pane.source .pane-foot:has(.ghost-button) .primary-button kbd {
+    display: none;
+  }
+}
+
 .win-status {
   display: flex;
   justify-content: space-between;
