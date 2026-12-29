@@ -10,7 +10,9 @@ pub mod openai;
 use std::{fs, time::Duration};
 
 use reqwest::{Client, RequestBuilder};
+use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::{
@@ -126,7 +128,7 @@ pub(crate) fn require_key(connection: &Connection) -> AppResult<&str> {
 pub(crate) fn require_model(connection: &Connection) -> AppResult<&str> {
     if connection.model.is_empty() {
         return Err(AppError::Input(
-            "这个服务还没有填模型名，到设置里填上，或者点“刷新列表”选一个。".into(),
+            "这个服务还没有填模型名，在窗口上方的“模型”里选一个。".into(),
         ));
     }
     Ok(&connection.model)
@@ -273,8 +275,32 @@ pub async fn stream_text(
     progress.finish()
 }
 
+/// 服务列出来的一个模型。只照搬接口说了的，没说的留空，怎么筛由界面定。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ModelInfo {
+    pub id: String,
+    /// 给人看的名字。
+    pub name: Option<String>,
+    /// 能不能生成文字。
+    pub text: Option<bool>,
+    /// 服务已经宣布要停用。
+    pub deprecated: bool,
+    /// 停用的日期，如 2027-01-14。
+    pub retires: Option<String>,
+    /// 发布时间，Unix 秒。
+    pub created: Option<i64>,
+}
+
+/// 这份连接是谁的：接口、地址、密钥有一样不同，结果就不同。界面用它区分各账号的模型列表。
+/// 密钥只参与散列，推不回去。
+pub fn scope(connection: &Connection) -> String {
+    let parts = (connection.provider, &connection.base_url, &connection.key);
+    let digest = Sha256::digest(serde_json::to_vec(&parts).unwrap_or_default());
+    digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// 向服务要一份可用模型的列表。
-pub async fn list_models(http: &Client, connection: &Connection) -> AppResult<Vec<String>> {
+pub async fn list_models(http: &Client, connection: &Connection) -> AppResult<Vec<ModelInfo>> {
     let url = format!("{}/models", connection.base_url);
     let request = match connection.provider {
         Provider::Openai => http.get(&url).bearer_auth(require_key(connection)?),
@@ -297,49 +323,51 @@ pub async fn list_models(http: &Client, connection: &Connection) -> AppResult<Ve
         return Err(failure(response).await);
     }
     let value: Value = response.json().await?;
-    Ok(model_ids(connection.provider, &value))
+    read_models(connection.provider, &value)
 }
 
-fn model_ids(provider: Provider, value: &Value) -> Vec<String> {
-    let names = |list: &str, field: &str| -> Vec<String> {
-        value
-            .get(list)
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.get(field).and_then(Value::as_str))
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
+fn read_models(provider: Provider, value: &Value) -> AppResult<Vec<ModelInfo>> {
+    let list = if provider == Provider::Google { "models" } else { "data" };
+    let items = value
+        .get(list)
+        .and_then(Value::as_array)
+        .ok_or_else(|| AppError::Model("服务返回的不是模型列表，检查接口类型和地址。".into()))?;
+    Ok(items.iter().filter_map(|item| read_model(provider, item)).collect())
+}
+
+fn read_model(provider: Provider, item: &Value) -> Option<ModelInfo> {
+    let text = |field: &str| item.get(field).and_then(Value::as_str).map(str::to_owned);
+    let model = match provider {
+        Provider::Google => ModelInfo {
+            id: text("name")?.trim_start_matches("models/").to_owned(),
+            name: text("displayName"),
+            text: item
+                .get("supportedGenerationMethods")
+                .and_then(Value::as_array)
+                .map(|methods| methods.iter().any(|method| method == "generateContent")),
+            ..ModelInfo::default()
+        },
+        Provider::Anthropic => ModelInfo {
+            id: text("id")?,
+            name: text("display_name"),
+            text: Some(true),
+            deprecated: text("lifecycle").is_some_and(|stage| stage != "active"),
+            retires: text("retires_at").map(|time| time.chars().take(10).collect()),
+            ..ModelInfo::default()
+        },
+        Provider::Openai => ModelInfo {
+            id: text("id")?,
+            deprecated: text("shutdown_date").is_some(),
+            retires: text("shutdown_date"),
+            created: item.get("created").and_then(Value::as_i64),
+            ..ModelInfo::default()
+        },
+        Provider::Compatible => ModelInfo {
+            id: text("id")?,
+            ..ModelInfo::default()
+        },
     };
-    match provider {
-        Provider::Google => value
-            .get("models")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter(|item| {
-                        // 只留能生成文字的模型，嵌入模型之类的不要。
-                        item.get("supportedGenerationMethods")
-                            .and_then(Value::as_array)
-                            .is_none_or(|methods| methods.iter().any(|m| m == "generateContent"))
-                    })
-                    .filter_map(|item| item.get("name").and_then(Value::as_str))
-                    .map(|name| name.trim_start_matches("models/").to_owned())
-                    .collect()
-            })
-            .unwrap_or_default(),
-        // Anthropic 按新旧排好了，保持原样。
-        Provider::Anthropic => names("data", "id"),
-        Provider::Openai | Provider::Compatible => {
-            let mut ids = names("data", "id");
-            ids.sort();
-            ids
-        }
-    }
+    (!model.id.is_empty()).then_some(model)
 }
 
 #[cfg(test)]
@@ -491,18 +519,61 @@ mod tests {
     }
 
     #[test]
-    fn model_lists_are_read_per_provider() {
-        let openai = json!({"data": [{"id": "gpt-b"}, {"id": "gpt-a"}]});
-        assert_eq!(model_ids(Provider::Openai, &openai), ["gpt-a", "gpt-b"]);
+    fn model_lists_keep_what_each_service_says() {
+        let read = |provider, value| read_models(provider, &value).unwrap();
 
-        let google = json!({"models": [
-            {"name": "models/gemini-x", "supportedGenerationMethods": ["generateContent"]},
-            {"name": "models/embed-y", "supportedGenerationMethods": ["embedContent"]},
-            {"name": "models/gemini-z"}
-        ]});
-        assert_eq!(model_ids(Provider::Google, &google), ["gemini-x", "gemini-z"]);
+        let openai = read(
+            Provider::Openai,
+            json!({"data": [
+                {"id": "gpt-b", "created": 20, "shutdown_date": null},
+                {"id": "gpt-a", "created": 10, "shutdown_date": "2027-01-14"}
+            ]}),
+        );
+        assert_eq!((openai[0].id.as_str(), openai[0].created, openai[0].deprecated), ("gpt-b", Some(20), false));
+        assert_eq!(openai[0].text, None, "OpenAI 不说明模型能做什么");
+        assert!(openai[1].deprecated);
+        assert_eq!(openai[1].retires.as_deref(), Some("2027-01-14"));
 
-        let anthropic = json!({"data": [{"id": "claude-b"}, {"id": "claude-a"}]});
-        assert_eq!(model_ids(Provider::Anthropic, &anthropic), ["claude-b", "claude-a"]);
+        let google = read(
+            Provider::Google,
+            json!({"models": [
+                {"name": "models/gemini-x", "displayName": "Gemini X", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/embed-y", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-z"}
+            ]}),
+        );
+        assert_eq!((google[0].id.as_str(), google[0].name.as_deref()), ("gemini-x", Some("Gemini X")));
+        assert_eq!([google[0].text, google[1].text, google[2].text], [Some(true), Some(false), None]);
+
+        let anthropic = read(
+            Provider::Anthropic,
+            json!({"data": [
+                {"id": "claude-b", "display_name": "Claude B", "lifecycle": "active", "retires_at": null},
+                {"id": "claude-a", "lifecycle": "deprecated", "retires_at": "2027-01-22T00:00:00Z"}
+            ]}),
+        );
+        assert_eq!((anthropic[0].id.as_str(), anthropic[0].deprecated), ("claude-b", false));
+        assert_eq!((anthropic[1].deprecated, anthropic[1].retires.as_deref()), (true, Some("2027-01-22")));
+    }
+
+    #[test]
+    fn a_reply_that_is_not_a_list_is_an_error() {
+        assert!(read_models(Provider::Compatible, &json!({"data": []})).unwrap().is_empty());
+        assert!(read_models(Provider::Compatible, &json!({"status": "ok"})).is_err());
+    }
+
+    #[test]
+    fn scope_changes_with_the_account_but_not_with_the_model() {
+        let one = testing::connection(Provider::Compatible, "a", Effort::Low);
+        let same = testing::connection(Provider::Compatible, "b", Effort::High);
+        assert_eq!(scope(&one), scope(&same));
+        let mut other = one.clone();
+        other.key = Some("other-key".into());
+        assert_ne!(scope(&one), scope(&other));
+        other.key = None;
+        assert_ne!(scope(&one), scope(&other));
+        let mut moved = one.clone();
+        moved.base_url = "http://192.0.2.10/v1".into();
+        assert_ne!(scope(&one), scope(&moved));
     }
 }

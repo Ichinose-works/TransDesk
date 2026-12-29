@@ -87,6 +87,11 @@ export function defaultProfiles(): ModelProfile[] {
   }));
 }
 
+/** 云端三家没有密钥就用不了；本机服务一般不设密钥。 */
+export function lacksKey(profile: ModelProfile): boolean {
+  return profile.provider !== "compatible" && !profile.hasKey;
+}
+
 export function profileLabel(profile: ModelProfile): string {
   return profile.model ? `${profile.name} · ${profile.model}` : profile.name;
 }

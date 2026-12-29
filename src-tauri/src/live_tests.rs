@@ -51,7 +51,7 @@ async fn live_lists_models_and_finds_the_one_under_test() {
         .await
         .expect("拿不到模型列表");
     println!("模型列表：{models:?}");
-    assert!(models.contains(&connection.model), "列表里没有 {}", connection.model);
+    assert!(models.iter().any(|model| model.id == connection.model), "列表里没有 {}", connection.model);
 }
 
 #[tokio::test]

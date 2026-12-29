@@ -23,7 +23,7 @@ npm run dev
 
 桌面开发还需要 Rust 的 MSVC 工具链、Visual Studio C++ 生成工具和 WebView2。准备好 [Tauri 的 Windows 依赖](https://v2.tauri.app/start/prerequisites/#windows)后运行 `npm run desktop:dev`，从托盘打开设置。
 
-1. 选择 OpenAI、Google、Anthropic 或 OpenAI 兼容服务。使用本地模型时，可填写兼容接口地址和模型名。预填的模型名需要按自己的服务核对。
+1. 选择 OpenAI、Google、Anthropic 或 OpenAI 兼容服务。使用本地模型时填写兼容接口地址。型号在窗口上方的“模型”里选，列表从服务读取，也可以直接输入 ID。预填的型号需要按自己的服务核对。
 2. 用一段不含私人信息的文字试译。按 `Enter` 翻译，`Shift+Enter` 换行。选中原文里的一小段可以查看解释。
 3. 关闭窗口后程序仍在托盘里运行。完全退出请用托盘菜单。
 

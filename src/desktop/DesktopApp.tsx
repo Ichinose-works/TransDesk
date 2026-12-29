@@ -24,7 +24,8 @@ const services: SettingsServices = {
   demo: false,
   saveKey: (profileId, key) => invoke("set_profile_key", { profileId, key }),
   deleteKey: (profileId) => invoke("delete_profile_key", { profileId }),
-  listModels: (profile) => invoke("list_models", { profile })
+  listModels: (profile) => invoke("list_models", { profile }),
+  modelScope: (profile) => invoke("model_scope", { profile })
 };
 
 /** 桌面版：设置读写、托盘和快捷键都在 Tauri 后端，这里只负责把它们接到主窗口上。 */

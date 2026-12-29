@@ -1,11 +1,14 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import { Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
+import type { ModelLists } from "../models/modelLists";
 import type { Effort, ModelProfile, Provider, Settings, SettingsServices, TargetLang } from "../types";
+import { ModelPicker } from "./ModelPicker";
 import { EFFORT_OPTIONS, PROVIDER_PRESETS, TARGET_OPTIONS, decisionModelName, presetFor } from "./labels";
 
 interface Props {
   settings: Settings;
   services: SettingsServices;
+  lists: ModelLists;
   notice?: string | null;
   onChange(next: Settings): void;
   onClose(): void;
@@ -61,28 +64,23 @@ function ProfileCard(props: {
   profile: ModelProfile;
   active: boolean;
   services: SettingsServices;
+  lists: ModelLists;
   onActivate(): void;
   onPatch(patch: Partial<ModelProfile>): void;
   onRemove(): void;
 }) {
-  const { profile, active, services, onActivate, onPatch, onRemove } = props;
+  const { profile, active, services, lists, onActivate, onPatch, onRemove } = props;
   const [keyDraft, setKeyDraft] = useState("");
   const [keyNote, setKeyNote] = useState<string | null>(null);
-  const [models, setModels] = useState<string[]>([]);
-  const [modelNote, setModelNote] = useState<string | null>(null);
-  const [loadingModels, setLoadingModels] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
   const preset = presetFor(profile.provider);
   const fromFile = profile.connectionFile.trim() !== "";
-  const listId = `models-${profile.id}`;
 
   const changeProvider = (provider: Provider) => {
     const next = presetFor(provider);
     // 换接口类型时，地址、模型名和思考强度跟着换成那一类的预填值。
     onPatch({ provider, baseUrl: next.baseUrl, model: next.model, effort: next.effort, connectionFile: "" });
-    setModels([]);
-    setModelNote(null);
   };
 
   const saveKey = async () => {
@@ -105,20 +103,6 @@ function ProfileCard(props: {
       onPatch({ hasKey: false });
     } catch (err) {
       setKeyNote(`密钥没清掉：${typeof err === "string" ? err : err instanceof Error ? err.message : "未知原因"}`);
-    }
-  };
-
-  const refreshModels = async () => {
-    setLoadingModels(true);
-    setModelNote(null);
-    try {
-      const found = await services.listModels(profile);
-      setModels(found);
-      setModelNote(found.length > 0 ? `拿到 ${found.length} 个模型，点模型名的输入框可以选。` : "服务没有返回可用的模型。");
-    } catch (err) {
-      setModelNote(`没拿到模型列表：${typeof err === "string" ? err : err instanceof Error ? err.message : "未知原因"}`);
-    } finally {
-      setLoadingModels(false);
     }
   };
 
@@ -193,33 +177,14 @@ function ProfileCard(props: {
 
       <div className="field">
         <span>模型名</span>
-        <div className="field-row">
-          <input
-            type="text"
-            value={profile.model}
-            spellCheck={false}
-            list={listId}
-            aria-label="模型名"
-            onChange={(event) => onPatch({ model: event.target.value })}
-          />
-          <button
-            type="button"
-            className="ghost-button"
-            disabled={loadingModels}
-            title="向这个服务要一份可用模型的列表"
-            onClick={refreshModels}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            {loadingModels ? "正在取…" : "刷新列表"}
-          </button>
-        </div>
-        <datalist id={listId}>
-          {models.map((name) => (
-            <option key={name} value={name} />
-          ))}
-        </datalist>
+        <ModelPicker
+          profiles={[profile]}
+          current={profile}
+          lists={lists}
+          scopeNote="只改这个服务用的型号。"
+          onPick={(_, model) => onPatch({ model })}
+        />
       </div>
-      {modelNote && <p className="field-note">{modelNote}</p>}
 
       <label className="field">
         <span>思考强度</span>
@@ -263,7 +228,7 @@ function ProfileCard(props: {
   );
 }
 
-export function SettingsPanel({ settings, services, notice, onChange: emit, onClose }: Props) {
+export function SettingsPanel({ settings, services, lists, notice, onChange: emit, onClose }: Props) {
   // 存密钥这类改动要等后端答复才落下来，其间别处可能又改了设置。
   // 所以每次都在最新的那份上改，不用渲染时拿到的旧值，免得把中间的改动盖回去。
   const latest = useRef(settings);
@@ -302,6 +267,7 @@ export function SettingsPanel({ settings, services, notice, onChange: emit, onCl
   };
 
   const removeProfile = (id: string) => {
+    lists.forget(id);
     update((current) => {
       const profiles = current.profiles.filter((profile) => profile.id !== id);
       return {
@@ -341,6 +307,7 @@ export function SettingsPanel({ settings, services, notice, onChange: emit, onCl
               profile={profile}
               active={settings.activeProfileId === profile.id}
               services={services}
+              lists={lists}
               onActivate={() => onChange({ activeProfileId: profile.id })}
               onPatch={(patch) => patchProfile(profile.id, patch)}
               onRemove={() => removeProfile(profile.id)}

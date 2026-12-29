@@ -2,17 +2,21 @@ import { useState } from "react";
 import { TranslatorWindow } from "../components/TranslatorWindow";
 import type { Settings, SettingsServices } from "../types";
 import { NoSampleError, fakeEngine, sampleHints } from "./fakeEngine";
-import { SAMPLE_CLIPBOARD, SAMPLE_SETTINGS } from "./sampleData";
+import { SAMPLE_CLIPBOARD, SAMPLE_MODELS, SAMPLE_SETTINGS } from "./sampleData";
 
 const isDemoGap = (err: unknown) => err instanceof NoSampleError;
 
-/** Demo 里不存密钥，也不去要模型列表。 */
+/** Demo 里不存密钥，模型列表也是写好的。 */
 const demoServices: SettingsServices = {
   demo: true,
   async saveKey() {},
   async deleteKey() {},
   async listModels(profile) {
-    return [profile.model || "sample-model", "sample-model-large"];
+    await new Promise((resolve) => window.setTimeout(resolve, 500));
+    return { scope: profile.provider, models: SAMPLE_MODELS[profile.provider] ?? [] };
+  },
+  async modelScope(profile) {
+    return profile.provider;
   }
 };
 
