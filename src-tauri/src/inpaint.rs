@@ -185,12 +185,14 @@ fn patch(
     let mut painted = image.clone();
     // 比擦的时候多画一点，字的描边和影子常常露在框外面。
     let line = |frame: &Frame| frame.width.min(frame.height);
-    let grow = quads.iter().map(|quad| line(&Frame::of(quad))).fold(0.0, f32::max) * 0.12;
-    let mut holes = mask(image, quads.iter().map(|quad| Frame::of(quad).grown(grow)));
+    let grown = |quad: &Quad| {
+        let frame = Frame::of(quad);
+        frame.grown(0.12 * line(&frame))
+    };
+    let mut holes = mask(image, quads.iter().map(grown));
 
     let mut steps: Vec<(Frame, u32)> = Vec::new();
-    for quad in quads {
-        let frame = Frame::of(quad).grown(grow);
+    for frame in quads.iter().map(grown) {
         let side = (VIEW_LINES * line(&frame)).ceil().max(SIDE as f32);
         // 只取中间六成，边上的参照不够。
         let (across, down) = ((frame.width / (0.6 * side)).ceil().max(1.0), (frame.height / (0.6 * side)).ceil().max(1.0));
@@ -280,6 +282,15 @@ mod tests {
         for (x, y) in [(5, 140), (2380, 140), (1200, 100), (1200, 180)] {
             assert_eq!(painted.get_pixel(x, y).0, [90, 90, 90], "({x}, {y})");
         }
+    }
+
+    #[test]
+    fn a_big_title_does_not_widen_the_hole_around_small_text() {
+        let image = RgbImage::from_pixel(900, 500, Rgb([90, 90, 90]));
+        let quads = [bar(40.0, 40.0, 800.0, 200.0), bar(300.0, 400.0, 200.0, 20.0)];
+        let painted = patch(&image, &quads, &mut paint_green, &|_| {}, &|| false).unwrap();
+        assert_eq!(painted.get_pixel(400, 410).0, [0, 255, 0]);
+        assert_eq!((painted.get_pixel(400, 392).0, painted.get_pixel(400, 428).0), ([90, 90, 90], [90, 90, 90]));
     }
 
     #[test]

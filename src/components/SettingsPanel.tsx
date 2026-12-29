@@ -399,7 +399,9 @@ export function SettingsPanel({ settings, services, lists, inpainter, notice, on
   const patchProfile = (id: string, patch: Partial<ModelProfile>) =>
     update((current) => ({
       ...current,
-      profiles: current.profiles.map((profile) => (profile.id === id ? { ...profile, ...patch } : profile))
+      profiles: current.profiles.map((profile) => (profile.id === id ? { ...profile, ...patch } : profile)),
+      // 换了一家，原来选的图像模型就不对了，也不能默认把图片发给新的这家。
+      redraw: patch.provider && current.redraw.profileId === id ? { profileId: null, model: "" } : current.redraw
     }));
 
   const addProfile = () => {

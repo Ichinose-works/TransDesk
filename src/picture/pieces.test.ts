@@ -81,9 +81,9 @@ describe("readPieces", () => {
     expect(read("甲\n乙")).toEqual([]);
   });
 
-  it("ignores numbers that were not asked for", () => {
+  it("ignores numbers that were not asked for or come twice", () => {
     expect(read("⟦5⟧帮助", [4])).toEqual([[4, "帮助"]]);
-    expect(read("⟦1⟧菜单\n⟦9⟧多出来的", [0])).toEqual([[0, "菜单⟦9⟧多出来的"]]);
+    expect(read("⟦1⟧菜单\n⟦2⟧多答的\n接着说\n⟦1⟧又来一遍", [0])).toEqual([[0, "菜单"]]);
   });
 });
 

@@ -101,7 +101,7 @@ export const tauriEngine: Engine = {
     let truncated = await ask(all);
     // 小模型偶尔会漏掉几段，或者把大半张图照抄一遍，只补问这些。一段也没有就不是漏，再问也一样。
     const same = all.filter((index) => /\p{L}/u.test(pieces[index]) && unchanged(pieces[index], outputs[index] ?? ""));
-    const left = same.length > 2 && same.length * 2 > all.length ? [...missing(), ...same] : missing();
+    const left = same.length > 2 && same.length * 2 > all.length ? [...missing(), ...same].sort((a, b) => a - b) : missing();
     if (!truncated && left.length > 0 && missing().length < all.length) truncated = await ask(left);
     return { outputs, truncated };
   },

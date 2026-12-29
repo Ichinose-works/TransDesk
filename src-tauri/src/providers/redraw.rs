@@ -30,6 +30,9 @@ pub struct Replacement {
 }
 
 fn prompt(replacements: &[Replacement]) -> AppResult<String> {
+    if replacements.is_empty() {
+        return Err(AppError::Input("图上没有要换的文字。".into()));
+    }
     let list: Vec<String> = replacements
         .iter()
         .map(|item| json!({ "old": item.source, "new": item.translation }).to_string())

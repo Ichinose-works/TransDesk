@@ -73,10 +73,11 @@ export function readPieces(raw: string, numbers: number[], done: boolean): Map<n
   let current: number | null = null;
   for (const line of raw.split("\n")) {
     const match = mark.exec(line);
-    const number = match && Number(match[1]) - 1;
-    if (match && number !== null && wanted.has(number) && !found.has(number)) {
-      current = number;
-      found.set(number, line.slice(match[0].length).trim());
+    if (match) {
+      // 没问的、重复的都不要，后面跟着的行也不算进前一段。
+      const number = Number(match[1]) - 1;
+      current = wanted.has(number) && !found.has(number) ? number : null;
+      if (current !== null) found.set(current, line.slice(match[0].length).trim());
     } else if (current !== null && line.trim() !== "" && !/^\s*<\/?text>\s*$/.test(line)) {
       found.set(current, join(found.get(current) ?? "", line.trim()));
     }

@@ -14,7 +14,7 @@ import {
   X
 } from "lucide-react";
 import { guessMode, isAbort, quickMode, type Engine } from "../engine";
-import { areasOf, assemble, piecesOf } from "../picture/pieces";
+import { areasOf, assemble, piecesOf, type Piece } from "../picture/pieces";
 import type {
   Entry,
   ModeChoice,
@@ -40,7 +40,7 @@ import { useInpainter } from "./useInpainter";
 import { usePicture, type RunPicture } from "./usePicture";
 import { useSourceImage, type ReadOptions } from "./useSourceImage";
 import { ModelLists } from "../models/modelLists";
-import { TARGET_OPTIONS, hasKey, lacksKey, profileLabel } from "./labels";
+import { REDRAW_MODELS, TARGET_OPTIONS, hasKey, lacksKey, profileLabel } from "./labels";
 
 type Mode = "entry" | "translate";
 
@@ -312,6 +312,11 @@ export function TranslatorWindow(props: Props) {
     }
   };
 
+  const cut = (raw: string, reading: OcrReading | null | undefined) =>
+    engine.translatePieces && reading ? piecesOf(raw, reading, settings.ocrMergeLines) : null;
+  /** 图上不止一处文字，或者就是要看译图，自动模式下都不当查词。 */
+  const isPicture = (pieces: Piece[] | null) => pieces !== null && (pieces.length > 1 || settings.pictureView);
+
   const start = async (raw: string, options: StartOptions = {}) => {
     // 从词条里另起了一次，不再回到图上的那段。
     if (imageAway && !options.returnTo) source.drop();
@@ -336,16 +341,13 @@ export function TranslatorWindow(props: Props) {
     const began = performance.now();
 
     const picked = options.choice ?? choice;
-    const merged = settings.ocrMergeLines;
     const reading =
       options.reading !== undefined ? options.reading : !imageAway && image?.status === "done" ? image.reading : null;
-    const pieces = engine.translatePieces && reading && !options.jump ? piecesOf(raw, reading, merged) : null;
-    // 图上不止一处文字，或者就是要看译图，都不是在查词。
-    const onPicture = picked === "auto" && pieces !== null && (pieces.length > 1 || settings.pictureView);
+    const pieces = options.jump ? null : cut(raw, reading);
 
     const resolved = options.jump
       ? { mode: "entry" as Mode, verdict: { by: "jump" } as Verdict }
-      : onPicture
+      : picked === "auto" && isPicture(pieces)
         ? { mode: "translate" as Mode, verdict: { by: "rule" } as Verdict }
         : await resolveMode(raw, picked, ctrl.signal);
     if (!resolved || ctrl.signal.aborted) return;
@@ -386,7 +388,7 @@ export function TranslatorWindow(props: Props) {
     /** 图上的文字一段一段地翻，译文既拼成整段，也记着各自的位置。 */
     const translatePicture = async (): Promise<TranslateMeta> => {
       if (!engine.translatePieces || !reading || !pieces) return translateWhole();
-      const areas = areasOf(reading, merged);
+      const areas = areasOf(reading, settings.ocrMergeLines);
       const place = (outputs: (string | undefined)[], shown = outputs) =>
         update(() => assemble(raw, pieces, shown), { areas, pieces, outputs });
       const sources = pieces.map((piece) => piece.source);
@@ -656,9 +658,11 @@ export function TranslatorWindow(props: Props) {
   };
 
   const empty = text.trim() === "";
+  const reading = imageAway ? null : image?.reading;
   // 主按钮上写“查词”还是“翻译”：照这次实际会走的那条路。要问决策模型的那一段事先不知道，写“翻译”。
   let predicted: Mode | null = null;
   if (choice !== "auto") predicted = choice;
+  else if (isPicture(cut(text, reading))) predicted = "translate";
   else if (!empty) {
     const quick = quickMode(text);
     if (quick !== "unsure") predicted = quick;
@@ -710,15 +714,14 @@ export function TranslatorWindow(props: Props) {
 
   // 图还在，而且就是这次翻译的那张，译文才放得上去。
   const placed = run.kind === "translate" ? run.picture : undefined;
-  const reading = imageAway ? null : image?.reading;
   const onPicture =
     pictures && placed && reading && [reading.lineAreas, reading.paragraphAreas].includes(placed.areas) ? placed : null;
   const pictureShown = onPicture !== null && settings.pictureView;
   const translated = run.kind === "translate" && run.status !== "streaming";
-  const view = usePicture(pictures, onPicture, pictureShown, translated, inpainter);
+  const view = usePicture(pictures, image?.reading ?? null, onPicture, pictureShown, translated, inpainter);
   const redrawProfile = settings.profiles.find((profile) => profile.id === settings.redraw.profileId);
   const redrawer =
-    redrawProfile && settings.redraw.model.trim() && !lacksKey(redrawProfile)
+    redrawProfile && REDRAW_MODELS[redrawProfile.provider] && settings.redraw.model.trim() && hasKey(redrawProfile)
       ? { ...redrawProfile, model: settings.redraw.model.trim() }
       : null;
 

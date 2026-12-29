@@ -130,6 +130,8 @@ export function PictureActions({ view, service, canvas, redrawer, finished, onCo
   const [problem, setProblem] = useState<string | null>(null);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  // 按着的时候来了新的截图，按钮会直接消失，等不到松开。
+  useEffect(() => () => onCompare(false), [onCompare]);
 
   const idle = finished && view.layers !== null && view.painting === null;
   const running = view.redraw?.status === "running";
@@ -169,7 +171,7 @@ export function PictureActions({ view, service, canvas, redrawer, finished, onCo
           <button
             type="button"
             className="ghost-button"
-            disabled={!idle}
+            disabled={!idle || !view.changed}
             title={`把整张图发给 ${profileLabel(redrawer)}，照着译文重画一张。按张收费。`}
             onClick={() => view.startRedraw(redrawer)}
           >

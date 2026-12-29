@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isAbort } from "../engine";
 import { stylesOf, type Layers, type Style } from "../picture/paint";
 import { unchanged, type Piece } from "../picture/pieces";
-import type { Area, ModelProfile, PictureService } from "../types";
+import type { Area, ModelProfile, OcrReading, PictureService } from "../types";
 import { reason } from "./labels";
 import type { Inpainter } from "./useInpainter";
 
@@ -36,6 +36,8 @@ export interface PictureView {
   paintProblem: string | null;
   /** 有几段底下是照片或花纹，还只是大致填平。 */
   coarse: number;
+  /** 图上至少有一处换了字。 */
+  changed: boolean;
   redraw: Redraw | null;
   /** 现在看的是图像模型重画的那张。 */
   redrawn: boolean;
@@ -49,14 +51,27 @@ const replaced = (picture: RunPicture, index: number) => {
   return output !== undefined && !unchanged(picture.pieces[index].source, output);
 };
 
-const decode = async (picture: Blob) => createImageBitmap(picture);
+/** 位图不等垃圾回收，用不上就要 close，一张 4K 的占 33 MB。 */
+async function decode(picture: Blob, signal: AbortSignal): Promise<ImageBitmap> {
+  const image = await createImageBitmap(picture);
+  if (!signal.aborted) return image;
+  image.close();
+  throw new DOMException("Aborted", "AbortError");
+}
+
+/** 换成别的图，或者不再显示这个组件时，放掉原来那张。 */
+function useRelease(image: ImageBitmap | undefined) {
+  useEffect(() => () => image?.close(), [image]);
+}
 
 /**
  * 准备译图要用的几层图。shown 是现在要看译图，没在看就先不擦字；finished 是译文已经写完，
- * 这时才知道哪些地方真的换了字，值得花时间去补背景。
+ * 这时才知道哪些地方真的换了字，值得花时间去补背景。reading 是现在留着的那张图的识字结果，
+ * 去看词条时 picture 是空的，但图还留着，回来不用重擦。
  */
 export function usePicture(
   service: PictureService | undefined,
+  reading: OcrReading | null,
   picture: RunPicture | null,
   shown: boolean,
   finished: boolean,
@@ -75,6 +90,14 @@ export function usePicture(
   const current = loaded && loaded.areas === areas ? loaded : null;
   const ready = current !== null;
 
+  const gone = loaded !== null && (!reading || ![reading.lineAreas, reading.paragraphAreas].includes(loaded.areas));
+  useEffect(() => {
+    if (gone) setLoaded(null);
+  }, [gone]);
+  useRelease(loaded?.layers.original);
+  useRelease(loaded?.layers.cleaned);
+  useRelease(redraw?.status === "done" ? redraw.image : undefined);
+
   useEffect(() => {
     if (!service || !areas || !pieces || !shown || ready) return;
     const ctrl = new AbortController();
@@ -82,11 +105,12 @@ export function usePicture(
     setPaintProblem(null);
     const load = async () => {
       const cleaned = await service.clean(pieces.map((piece) => piece.area), ctrl.signal);
-      const [original, erased] = await Promise.all([
-        service.layer("original").then(decode),
-        service.layer("cleaned").then(decode)
-      ]);
-      if (ctrl.signal.aborted) return;
+      const [first, second] = await Promise.all([service.layer("original"), service.layer("cleaned")]);
+      const original = await decode(first, ctrl.signal);
+      const erased = await decode(second, ctrl.signal).catch((err: unknown) => {
+        original.close();
+        throw err;
+      });
       setLoaded({ areas, layers: { ...cleaned, original, cleaned: erased }, painted: new Set() });
     };
     load().catch((err: unknown) => {
@@ -119,8 +143,7 @@ export function usePicture(
         },
         ctrl.signal
       );
-      const cleaned = await decode(await service.layer("cleaned"));
-      if (ctrl.signal.aborted) return;
+      const cleaned = await decode(await service.layer("cleaned"), ctrl.signal);
       setLoaded({ ...current, layers: { ...current.layers, cleaned }, painted: new Set([...current.painted, ...coarse]) });
     };
     run()
@@ -161,6 +184,7 @@ export function usePicture(
     painting,
     paintProblem,
     coarse: coarse.length,
+    changed: picture !== null && picture.pieces.some((_, index) => replaced(picture, index)),
     redraw,
     redrawn: redrawn && redraw?.status === "done",
     showRedrawn: setRedrawn,
@@ -176,8 +200,7 @@ export function usePicture(
       service
         .redraw(model, replacements, ctrl.signal)
         .then(async (result) => {
-          const image = await decode(result);
-          if (ctrl.signal.aborted) return;
+          const image = await decode(result, ctrl.signal);
           setRedraw({ status: "done", picture: result, image });
           setRedrawn(true);
         })

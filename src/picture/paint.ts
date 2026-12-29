@@ -11,8 +11,8 @@ const REGULAR = 400;
 export interface Layers {
   width: number;
   height: number;
-  original: CanvasImageSource & { width: number; height: number };
-  cleaned: CanvasImageSource & { width: number; height: number };
+  original: ImageBitmap;
+  cleaned: ImageBitmap;
   spots: Spot[];
 }
 
@@ -222,7 +222,7 @@ export function paint(
 }
 
 /** 不换字，把一张图原样画上去。 */
-export function paintPlain(canvas: HTMLCanvasElement, image: Layers["original"]) {
+export function paintPlain(canvas: HTMLCanvasElement, image: ImageBitmap) {
   canvas.width = image.width;
   canvas.height = image.height;
   canvas.getContext("2d")?.drawImage(image, 0, 0);
