@@ -55,15 +55,16 @@ export function ModelPicker({ profiles, current, lists, scopeNote, onPick, onMan
   const toggle = (ids: string[], id: string) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]);
 
   // 展开的服务才联网取列表。搜索要翻遍各家，所以那时都取；其余的只看本机存着的。
+  // 设置里填完密钥直接点开时，密钥可能还没存好，所以存好以后要再来一遍。
+  const locks = profiles.map(lacksKey).join();
   useEffect(() => {
     if (!open) return;
     for (const profile of profiles) {
       if (lacksKey(profile)) continue;
       void (searching || expanded.includes(profile.id) ? lists.open(profile) : lists.restore(profile));
     }
-    // 设置在打开期间不会变。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, searching, expanded]);
+  }, [open, searching, expanded, locks, lists.forgotten]);
 
   const currentList = lists.get(current).models;
   const ready = currentList !== null;
@@ -145,7 +146,8 @@ export function ModelPicker({ profiles, current, lists, scopeNote, onPick, onMan
     const items: CatalogItem[] = models ? catalog(models, profile.provider) : [];
     const hidden = items.filter((item) => item.folded !== null);
     const all = showAll.includes(profile.id);
-    const matches = (id: string, name?: string | null) => `${id} ${name ?? ""}`.toLowerCase().includes(needle);
+    const matches = (id: string, name?: string | null) =>
+      `${id} ${name ?? ""}`.toLowerCase().includes(needle) || sameModel(id.toLowerCase(), needle);
 
     let listed: CatalogItem[] = [];
     if (searching) {

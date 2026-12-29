@@ -16,6 +16,7 @@ interface Source {
 }
 
 interface Slot {
+  profileId: string;
   scope: string | null;
   state: ListState;
   request: Promise<void> | null;
@@ -47,6 +48,8 @@ export class ModelLists {
   private latest = new Map<string, Slot>();
   private listeners = new Set<() => void>();
   private version = 0;
+  /** forget 过几次。打开着的选择器看到它变了，就重新取一遍。 */
+  forgotten = 0;
 
   constructor(
     private source: Source,
@@ -70,7 +73,7 @@ export class ModelLists {
   /** 只取本机存着的，不联网。 */
   async restore(profile: ModelProfile): Promise<Slot | null> {
     const key = slotKey(profile);
-    const slot = this.slots.get(key) ?? { scope: null, state: EMPTY, request: null };
+    const slot = this.slots.get(key) ?? { profileId: profile.id, scope: null, state: EMPTY, request: null };
     this.slots.set(key, slot);
     this.latest.set(profile.id, slot);
     try {
@@ -102,14 +105,17 @@ export class ModelLists {
     if (slot) await this.fetch(profile, slot);
   }
 
-  /** 服务删掉了，存着的列表也不留。 */
+  /** 服务删掉了，或者密钥换了、清除了：内存里和存着的列表都不留，还在路上的回答也不再有地方可写。 */
   forget(profileId: string) {
+    for (const [key, slot] of this.slots) if (slot.profileId === profileId) this.slots.delete(key);
     this.latest.delete(profileId);
     try {
       this.storage()?.removeItem(storageKey(profileId));
     } catch {
       // 存储用不了就没有东西可删。
     }
+    this.forgotten += 1;
+    this.changed();
   }
 
   private fetch(profile: ModelProfile, slot: Slot): Promise<void> {
@@ -138,6 +144,10 @@ export class ModelLists {
 
   private update(slot: Slot, state: ListState) {
     slot.state = state;
+    this.changed();
+  }
+
+  private changed() {
     this.version += 1;
     this.listeners.forEach((listener) => listener());
   }

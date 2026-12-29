@@ -140,8 +140,8 @@ describe("ModelLists：先给存着的，再按需更新", () => {
     expect([visible(lists, service), world.requests]).toEqual([["private-two"], 3]);
   });
 
-  it("删掉服务，存着的也清掉", async () => {
-    const { disk, waiting, start, settle } = setup();
+  it("清了密钥或删掉服务，内存里和存着的都清掉，迟到的回答也写不回来", async () => {
+    const { disk, waiting, start, settle, visible } = setup();
     const service = profile();
     const lists = start();
     const opened = lists.open(service);
@@ -149,7 +149,12 @@ describe("ModelLists：先给存着的，再按需更新", () => {
     waiting.shift()!.reply(["current"]);
     await opened;
     expect(disk.size).toBe(1);
+    const late = lists.refresh(service);
+    await settle();
     lists.forget(service.id);
-    expect(disk.size).toBe(0);
+    expect([visible(lists, service), disk.size]).toEqual([null, 0]);
+    waiting.shift()!.reply(["late"]);
+    await late;
+    expect([visible(lists, service), disk.size]).toEqual([null, 0]);
   });
 });

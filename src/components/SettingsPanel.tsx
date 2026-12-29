@@ -88,6 +88,7 @@ function ProfileCard(props: {
     if (!key) return;
     try {
       await services.saveKey(profile.id, key);
+      lists.forget(profile.id);
       setKeyDraft("");
       setKeyNote("密钥已存进 Windows 凭据库。");
       onPatch({ hasKey: true });
@@ -99,6 +100,7 @@ function ProfileCard(props: {
   const removeKey = async () => {
     try {
       await services.deleteKey(profile.id);
+      lists.forget(profile.id);
       setKeyNote("密钥已清除。");
       onPatch({ hasKey: false });
     } catch (err) {

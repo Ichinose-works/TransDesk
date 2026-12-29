@@ -336,8 +336,13 @@ fn read_models(provider: Provider, value: &Value) -> AppResult<Vec<ModelInfo>> {
 }
 
 fn read_model(provider: Provider, item: &Value) -> Option<ModelInfo> {
-    let text = |field: &str| item.get(field).and_then(Value::as_str).map(str::to_owned);
-    let model = match provider {
+    let text = |field: &str| {
+        item.get(field)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    Some(match provider {
         Provider::Google => ModelInfo {
             id: text("name")?.trim_start_matches("models/").to_owned(),
             name: text("displayName"),
@@ -366,8 +371,7 @@ fn read_model(provider: Provider, item: &Value) -> Option<ModelInfo> {
             id: text("id")?,
             ..ModelInfo::default()
         },
-    };
-    (!model.id.is_empty()).then_some(model)
+    })
 }
 
 #[cfg(test)]
