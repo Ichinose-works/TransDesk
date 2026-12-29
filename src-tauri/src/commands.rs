@@ -1,16 +1,27 @@
 //! 界面能调用的全部命令。
 
+use std::io::Cursor;
+
+use image::{
+    imageops::{self, FilterType},
+    ImageFormat, RgbImage,
+};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{ipc::Channel, AppHandle, Manager, State};
+use tauri::{
+    async_runtime::spawn_blocking,
+    ipc::{Channel, InvokeBody, Request, Response},
+    AppHandle, Manager, State,
+};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::{
     desktop,
     error::AppError,
+    ocr,
     parse::{self, Entry, SpanExplanation},
     prompts,
-    providers::{self, decisions, ModelInfo},
+    providers::{self, decisions, ollama, ModelInfo},
     secrets,
     settings::{self, Layout, Profile, Settings},
     AppState,
@@ -86,8 +97,9 @@ pub async fn save_settings(
         startup.notice = None;
     }
     desktop::set_paste_on_summon(&app, next.paste_on_summon);
+    let problems = desktop::apply_hotkeys(&app, &next);
     Ok(SaveResult {
-        notice: desktop::apply_hotkey(&app, &next.hotkey).err(),
+        notice: (!problems.is_empty()).then(|| problems.join(" ")),
     })
 }
 
@@ -122,6 +134,13 @@ pub async fn list_models(state: State<'_, AppState>, profile: Profile) -> Result
 pub async fn model_scope(state: State<'_, AppState>, profile: Profile) -> Result<String, String> {
     let connection = providers::resolve(&profile, &state.service).map_err(message)?;
     Ok(providers::scope(&connection))
+}
+
+/// 看看 Ollama 开着没有、装了哪些模型、哪个正占着显存。
+#[tauri::command]
+pub async fn ollama_status(state: State<'_, AppState>, profile: Profile) -> Result<ollama::Status, String> {
+    let connection = providers::resolve(&profile, &state.service).map_err(message)?;
+    ollama::status(&state.http, &connection).await.map_err(message)
 }
 
 #[tauri::command]
@@ -229,4 +248,97 @@ pub fn copy_text(app: AppHandle, text: String) -> Result<(), String> {
     app.clipboard()
         .write_text(text)
         .map_err(|error| format!("没能写进剪贴板：{error}"))
+}
+
+/// 从主窗口里点的截图。截好以后经 transdesk-capture 事件通知界面。
+#[tauri::command]
+pub fn start_capture(app: AppHandle) {
+    desktop::capture(&app, desktop::CaptureFrom::Window);
+}
+
+/// 打开一张图片，请求体就是文件内容。图片留在后端，等 recognize_image 来读。
+#[tauri::command]
+pub async fn open_image(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("没有收到图片内容。".into());
+    };
+    let bytes = bytes.clone();
+    let ticket = state.next_picture();
+    let picture = in_background(move || ocr::decode_image(&bytes)).await?;
+    state.set_picture(ticket, Some(picture));
+    Ok(())
+}
+
+/// 剪贴板里的图。界面收到 transdesk-clipboard-image 以后来取。
+#[tauri::command]
+pub async fn open_clipboard_image(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let ticket = state.next_picture();
+    let picture = in_background(move || {
+        let image = app.clipboard().read_image().ok();
+        image
+            .and_then(|image| ocr::from_rgba(image.width(), image.height(), image.rgba().to_vec()))
+            .ok_or_else(|| AppError::Input("剪贴板里的图片读不出来，重新复制一次。".into()))
+    })
+    .await?;
+    state.set_picture(ticket, Some(picture));
+    Ok(())
+}
+
+/// 顺时针转 90 度。
+#[tauri::command]
+pub async fn rotate_image(state: State<'_, AppState>) -> Result<(), String> {
+    let picture = state.picture()?;
+    let ticket = state.next_picture();
+    let turned = in_background(move || Ok(imageops::rotate90(&*picture))).await?;
+    state.set_picture(ticket, Some(turned));
+    Ok(())
+}
+
+/// 给界面看的图，PNG 格式。
+#[tauri::command]
+pub async fn image_preview(state: State<'_, AppState>) -> Result<Response, String> {
+    let picture = state.picture()?;
+    in_background(move || preview(&picture)).await.map(Response::new)
+}
+
+#[tauri::command]
+pub async fn recognize_image(state: State<'_, AppState>, id: String) -> Result<ocr::Reading, String> {
+    let request = state.begin(&id);
+    let picture = state.picture()?;
+    let (reader, cancel) = (state.ocr.clone(), request.cancel.clone());
+    in_background(move || reader.engine()?.read(&picture, &|| *cancel.borrow())).await
+}
+
+#[tauri::command]
+pub fn close_image(state: State<'_, AppState>) {
+    state.set_picture(state.next_picture(), None);
+}
+
+/// 图片处理都是算力活，放到别的线程上做，不占住处理命令的线程。
+async fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, String> {
+    spawn_blocking(work)
+        .await
+        .map_err(|_| "处理图片时出错，换一张图再试。".to_owned())?
+        .map_err(message)
+}
+
+/// 预览最多这么多像素，再大界面上也看不出区别。
+const PREVIEW_PIXELS: f64 = 8_000_000.0;
+
+fn preview(picture: &RgbImage) -> Result<Vec<u8>, AppError> {
+    let pixels = f64::from(picture.width()) * f64::from(picture.height());
+    let scale = (PREVIEW_PIXELS / pixels).sqrt();
+    let smaller;
+    let shown = if scale < 1.0 {
+        let side = |value: u32| ((f64::from(value) * scale) as u32).max(1);
+        smaller = imageops::resize(picture, side(picture.width()), side(picture.height()), FilterType::Triangle);
+        &smaller
+    } else {
+        picture
+    };
+    let mut png = Cursor::new(Vec::new());
+    shown.write_to(&mut png, ImageFormat::Png).map_err(ocr::failed)?;
+    Ok(png.into_inner())
 }

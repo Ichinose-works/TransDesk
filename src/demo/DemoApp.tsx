@@ -17,6 +17,9 @@ const demoServices: SettingsServices = {
   },
   async modelScope(profile) {
     return profile.provider;
+  },
+  async ollamaStatus() {
+    return { version: "（样例）", models: [{ name: "sample-local-model", size: 6e9 }], loaded: [] };
   }
 };
 

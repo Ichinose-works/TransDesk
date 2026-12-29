@@ -1,10 +1,11 @@
-//! 四种模型接口。每种接口各管两件事：请求怎么拼、流式事件怎么读。
+//! 五种模型接口。每种接口各管两件事：请求怎么拼、流式事件怎么读。
 //! 发请求、读流、取消、出错这些共同的部分都在这个文件里。
 
 pub mod anthropic;
 pub mod compat;
 pub mod decisions;
 pub mod google;
+pub mod ollama;
 pub mod openai;
 
 use std::{fs, time::Duration};
@@ -31,6 +32,9 @@ pub struct Connection {
     pub model: String,
     pub effort: Effort,
     pub key: Option<String>,
+    /// 下面两项只有 Ollama 用得上，见 Profile。
+    pub keep_alive: String,
+    pub context: u32,
 }
 
 #[derive(Debug)]
@@ -67,6 +71,10 @@ pub fn resolve(profile: &Profile, service: &str) -> AppResult<Connection> {
             "接口地址要以 http:// 或 https:// 开头。".into(),
         ));
     }
+    let base_url = match profile.provider {
+        Provider::Ollama => ollama::root(&base_url).to_owned(),
+        _ => base_url,
+    };
     let model = profile.model.trim().to_owned();
     Ok(Connection {
         provider: profile.provider,
@@ -76,6 +84,8 @@ pub fn resolve(profile: &Profile, service: &str) -> AppResult<Connection> {
         key: key
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty()),
+        keep_alive: profile.keep_alive.clone(),
+        context: profile.context,
     })
 }
 
@@ -173,11 +183,12 @@ pub(crate) async fn failure(response: reqwest::Response) -> AppError {
     }
 }
 
-fn request(http: &Client, connection: &Connection, prompt: &Prompt) -> AppResult<RequestBuilder> {
+async fn request(http: &Client, connection: &Connection, prompt: &Prompt) -> AppResult<RequestBuilder> {
     match connection.provider {
         Provider::Openai => openai::request(http, connection, prompt),
         Provider::Google => google::request(http, connection, prompt),
         Provider::Anthropic => anthropic::request(http, connection, prompt),
+        Provider::Ollama => ollama::request(http, connection, prompt).await,
         Provider::Compatible => compat::request(http, connection, prompt),
     }
 }
@@ -187,6 +198,7 @@ fn decode(provider: Provider, event: &SseEvent) -> Vec<Step> {
         Provider::Openai => openai::decode(event),
         Provider::Google => google::decode(event),
         Provider::Anthropic => anthropic::decode(event),
+        Provider::Ollama => ollama::decode(event),
         Provider::Compatible => compat::decode(event),
     }
 }
@@ -248,16 +260,19 @@ pub async fn stream_text(
     mut on_text: impl FnMut(&str),
     cancel: &mut watch::Receiver<bool>,
 ) -> AppResult<Outcome> {
-    let request = request(http, connection, prompt)?;
+    let send = async { AppResult::Ok(request(http, connection, prompt).await?.send().await?) };
     let mut response = tokio::select! {
-        response = request.send() => response?,
+        response = send => response?,
         _ = cancelled(cancel) => return Err(AppError::Cancelled),
     };
     if !response.status().is_success() {
         return Err(failure(response).await);
     }
 
-    let mut parser = SseParser::default();
+    let mut parser = match connection.provider {
+        Provider::Ollama => SseParser::lines(),
+        _ => SseParser::default(),
+    };
     let mut progress = Progress::default();
     loop {
         let chunk = tokio::select! {
@@ -304,6 +319,7 @@ pub async fn list_models(http: &Client, connection: &Connection) -> AppResult<Ve
     let url = format!("{}/models", connection.base_url);
     let request = match connection.provider {
         Provider::Openai => http.get(&url).bearer_auth(require_key(connection)?),
+        Provider::Ollama => return ollama::list_models(http, connection).await,
         Provider::Compatible => match &connection.key {
             Some(key) => http.get(&url).bearer_auth(key),
             None => http.get(&url),
@@ -367,7 +383,8 @@ fn read_model(provider: Provider, item: &Value) -> Option<ModelInfo> {
             created: item.get("created").and_then(Value::as_i64),
             ..ModelInfo::default()
         },
-        Provider::Compatible => ModelInfo {
+        // Ollama 不走这里，见 ollama::list_models。
+        Provider::Compatible | Provider::Ollama => ModelInfo {
             id: text("id")?,
             ..ModelInfo::default()
         },
@@ -383,6 +400,7 @@ pub(crate) mod testing {
             Provider::Openai => "https://api.openai.com/v1",
             Provider::Google => "https://generativelanguage.googleapis.com/v1beta",
             Provider::Anthropic => "https://api.anthropic.com/v1",
+            Provider::Ollama => "http://127.0.0.1:11434",
             Provider::Compatible => "http://127.0.0.1:11434/v1",
         };
         Connection {
@@ -391,6 +409,8 @@ pub(crate) mod testing {
             model: model.into(),
             effort,
             key: Some("test-key".into()),
+            keep_alive: String::new(),
+            context: 0,
         }
     }
 

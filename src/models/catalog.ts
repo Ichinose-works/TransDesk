@@ -34,14 +34,22 @@ const OLD: Partial<Record<Provider, Set<string>>> = {
   ])
 };
 
+/** Ollama 和各种兼容服务，区别于固定的三家云端：一般不设密钥，型号的名字也各起各的。 */
+export function isOwnService(provider: Provider): boolean {
+  return provider === "ollama" || provider === "compatible";
+}
+
+const EMBEDDING = /(^|[-_/])embed(ding)?s?([-_:]|$)/;
+
 /** 名字里带这些词的做的是别的事：生图、语音、向量、判断等。只认完整的一节，不认半个词。 */
 const SPECIAL: Partial<Record<Provider, RegExp>> = {
   openai:
     /(^|-)(image|audio|realtime|live|transcribe|whisper|tts|embedding|moderation|sora|dall-e|codex|cyber|daybreak|computer-use|deep-research)(-|$)/,
   google:
     /(^|-)(image|nano-banana|audio|live|transcribe|tts|embedding|robotics|computer-use|deep-research|omni|decision|imagen|veo|lyria|genie|antigravity|aqa)(-|$)/,
-  // 本机和中转服务的名字各起各的，只认向量模型。
-  compatible: /(^|[-_/])embed(ding)?s?([-_:]|$)/
+  // 名字各起各的，只认向量模型。
+  ollama: EMBEDDING,
+  compatible: EMBEDDING
 };
 
 /** 末尾是日期或版本号的固定版本，如 -2026-03-17、-20251001、-001。 */
@@ -70,7 +78,7 @@ function foldReason(model: ModelInfo, provider: Provider, ids: Set<string>): str
   if (SPECIAL[provider]?.test(id)) return "专用型号";
   if (model.deprecated) return model.retires ? `${model.retires} 停用` : "即将停用";
   // 本机的名字是用户自己起的，不猜新旧。
-  if (provider === "compatible") return null;
+  if (isOwnService(provider)) return null;
   const base = id.replace(SNAPSHOT, "");
   if (OLD[provider]?.has(id) || OLD[provider]?.has(base)) return "较旧的型号";
   if (base !== id && ids.has(base)) return "固定版本";
@@ -81,7 +89,7 @@ function foldReason(model: ModelInfo, provider: Provider, ids: Set<string>): str
 function order(models: ModelInfo[], provider: Provider): ModelInfo[] {
   if (provider === "anthropic") return models;
   const byName = (a: ModelInfo, b: ModelInfo) => a.id.localeCompare(b.id, "en", { numeric: true });
-  if (provider === "compatible") return [...models].sort(byName);
+  if (isOwnService(provider)) return [...models].sort(byName);
   const family = (model: ModelInfo) => (provider === "google" && !plain(model.id).startsWith("gemini-") ? 1 : 0);
   return [...models].sort(
     (a, b) => family(a) - family(b) || (b.created ?? 0) - (a.created ?? 0) || byName(b, a)

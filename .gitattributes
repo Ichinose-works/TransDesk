@@ -1,0 +1,2 @@
+# 模型和字典按原样存取，不换行尾。
+src-tauri/resources/ocr/* -text

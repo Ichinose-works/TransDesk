@@ -49,6 +49,7 @@ describe("catalog：默认只列适合翻译的，其余收起但不丢", () => 
   it("本机模型尊重自己的名字，只收起向量模型", () => {
     const list = models("gpt-4o", "local:latest", "local:latest", "nomic-embed-text:latest", "embedder-chat");
     expect(shown(list, "compatible")).toEqual(["embedder-chat", "gpt-4o", "local:latest"]);
+    expect(shown(list, "ollama")).toEqual(["embedder-chat", "gpt-4o", "local:latest"]);
   });
 
   it("接口说了能不能生成文字就听接口的，没说的标成未确认", () => {

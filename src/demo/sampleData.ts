@@ -273,16 +273,20 @@ export const SAMPLE_PROFILES: ModelProfile[] = [
     model: "sample-cloud-model",
     effort: "default",
     connectionFile: "",
+    keepAlive: "",
+    context: 0,
     hasKey: true
   },
   {
     id: "local-sample",
     name: "示例本地模型",
-    provider: "compatible",
-    baseUrl: "http://127.0.0.1:11434/v1",
+    provider: "ollama",
+    baseUrl: "http://127.0.0.1:11434",
     model: "sample-local-model",
     effort: "none",
     connectionFile: "",
+    keepAlive: "",
+    context: 0,
     hasKey: false
   }
 ];
@@ -297,7 +301,7 @@ export const SAMPLE_MODELS: Partial<Record<Provider, ModelInfo[]>> = {
     { id: "sample-cloud-classic", text: true, created: 10, deprecated: true, retires: "2027-03-01" },
     { id: "sample-cloud-image", created: 45 }
   ],
-  compatible: [{ id: "sample-local-model" }, { id: "sample-local-large" }, { id: "sample-embed" }]
+  ollama: [{ id: "sample-local-model" }, { id: "sample-local-large" }, { id: "sample-embed" }]
 };
 
 export const SAMPLE_SETTINGS: Settings = {
@@ -306,10 +310,14 @@ export const SAMPLE_SETTINGS: Settings = {
   target: "auto",
   autoExplain: false,
   translateOnPaste: false,
+  translateOnSummon: true,
+  translateOnCapture: true,
   pasteOnSummon: true,
   hotkey: "Ctrl+Alt+X",
   layout: "wide",
-  decision: { enabled: false, profileId: null }
+  decision: { enabled: false, profileId: null },
+  ocrHotkey: "Ctrl+Alt+Shift+X",
+  ocrMergeLines: true
 };
 
 /** 模拟「先复制、再按快捷键」时剪贴板里的内容。 */

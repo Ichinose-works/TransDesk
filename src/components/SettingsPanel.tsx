@@ -1,9 +1,18 @@
-import { useRef, useState, type KeyboardEvent } from "react";
-import { Plus, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import type { ModelLists } from "../models/modelLists";
 import type { Effort, ModelProfile, Provider, Settings, SettingsServices, TargetLang } from "../types";
 import { ModelPicker } from "./ModelPicker";
-import { EFFORT_OPTIONS, PROVIDER_PRESETS, TARGET_OPTIONS, decisionModelName, presetFor } from "./labels";
+import {
+  CONTEXT_OPTIONS,
+  EFFORT_OPTIONS,
+  KEEP_ALIVE_OPTIONS,
+  PROVIDER_PRESETS,
+  TARGET_OPTIONS,
+  decisionModelName,
+  presetFor
+} from "./labels";
+import { describeStatus, looksLikeOllama, suggestModel } from "./ollama";
 
 interface Props {
   settings: Settings;
@@ -29,7 +38,12 @@ export function comboFromEvent(event: {
   return [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", key].filter(Boolean).join("+");
 }
 
-function HotkeyField({ value, onChange }: { value: string; onChange(next: string): void }) {
+function reason(err: unknown): string {
+  if (typeof err === "string") return err;
+  return err instanceof Error ? err.message : "未知原因";
+}
+
+function HotkeyField({ value, name, onChange }: { value: string; name: string; onChange(next: string): void }) {
   const [capturing, setCapturing] = useState(false);
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -50,13 +64,30 @@ function HotkeyField({ value, onChange }: { value: string; onChange(next: string
     <button
       type="button"
       className={`hotkey-field${capturing ? " capturing" : ""}`}
-      aria-label={`全局快捷键，现在是 ${value}，点一下再按新的组合键`}
+      aria-label={`${name}，现在是 ${value}，点一下再按新的组合键`}
       onClick={() => setCapturing(true)}
       onBlur={() => setCapturing(false)}
       onKeyDown={onKeyDown}
     >
       {capturing ? "按下新的组合键，Esc 取消" : value}
     </button>
+  );
+}
+
+function Toggle(props: { checked: boolean; disabled?: boolean; label: string; hint: string; onChange(next: boolean): void }) {
+  return (
+    <label className={`toggle${props.disabled ? " disabled" : ""}`}>
+      <input
+        type="checkbox"
+        checked={props.checked}
+        disabled={props.disabled}
+        onChange={(event) => props.onChange(event.target.checked)}
+      />
+      <span>
+        {props.label}
+        <small>{props.hint}</small>
+      </span>
+    </label>
   );
 }
 
@@ -76,11 +107,27 @@ function ProfileCard(props: {
 
   const preset = presetFor(profile.provider);
   const fromFile = profile.connectionFile.trim() !== "";
+  const [status, setStatus] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const ollama = profile.provider === "ollama";
+  const model = useRef(profile.model);
+  model.current = profile.model;
+  /** 问到第几次了。换了地址或接口类型、又问了一次，之前那次的答复就不要了。 */
+  const checks = useRef(0);
 
   const changeProvider = (provider: Provider) => {
     const next = presetFor(provider);
     // 换接口类型时，地址、模型名和思考强度跟着换成那一类的预填值。
-    onPatch({ provider, baseUrl: next.baseUrl, model: next.model, effort: next.effort, connectionFile: "" });
+    onPatch({
+      provider,
+      baseUrl: next.baseUrl,
+      model: next.model,
+      effort: next.effort,
+      connectionFile: "",
+      keepAlive: "",
+      context: 0
+    });
+    setStatus(null);
   };
 
   const saveKey = async () => {
@@ -93,7 +140,7 @@ function ProfileCard(props: {
       setKeyNote("密钥已存进 Windows 凭据库。");
       onPatch({ hasKey: true });
     } catch (err) {
-      setKeyNote(`密钥没存上：${typeof err === "string" ? err : err instanceof Error ? err.message : "未知原因"}`);
+      setKeyNote(`密钥没存上：${reason(err)}`);
     }
   };
 
@@ -104,9 +151,42 @@ function ProfileCard(props: {
       setKeyNote("密钥已清除。");
       onPatch({ hasKey: false });
     } catch (err) {
-      setKeyNote(`密钥没清掉：${typeof err === "string" ? err : err instanceof Error ? err.message : "未知原因"}`);
+      setKeyNote(`密钥没清掉：${reason(err)}`);
     }
   };
+
+  /** 问 Ollama 开着没有、装了什么。不用密钥，所以打开设置就问，不等人点。 */
+  const checkOllama = async () => {
+    const check = (checks.current += 1);
+    const stillWanted = () => checks.current === check;
+    setChecking(true);
+    try {
+      const answer = await services.ollamaStatus(profile);
+      if (!stillWanted()) return;
+      setStatus(describeStatus(answer));
+      const suggested = suggestModel(answer);
+      // 等答复的时候可能已经自己填了。
+      if (model.current === "" && suggested) onPatch({ model: suggested });
+    } catch (err) {
+      if (!stillWanted()) return;
+      setStatus(reason(err));
+    } finally {
+      if (stillWanted()) setChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!ollama) return;
+    // 地址是一个字一个字打进来的，停下来再问。
+    const timer = window.setTimeout(() => void checkOllama(), 400);
+    return () => {
+      checks.current += 1;
+      window.clearTimeout(timer);
+      setChecking(false);
+    };
+    // 只在换了地址时重新问。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ollama, profile.baseUrl]);
 
   return (
     <div className="profile">
@@ -176,17 +256,48 @@ function ProfileCard(props: {
           />
         </label>
       )}
+      {profile.provider === "compatible" && !fromFile && looksLikeOllama(profile.baseUrl) && (
+        <p className="field-note">
+          这是 Ollama 的地址。走兼容接口改不了上下文长度，默认可能只有 4096，几千字的原文会译到一半就断。
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => onPatch({ provider: "ollama", baseUrl: profile.baseUrl.trim().replace(/\/v1\/?$/, "") })}
+          >
+            改用 Ollama 接口
+          </button>
+        </p>
+      )}
 
       <div className="field">
         <span>模型名</span>
-        <ModelPicker
-          profiles={[profile]}
-          current={profile}
-          lists={lists}
-          scopeNote="只改这个服务用的型号。"
-          onPick={(_, model) => onPatch({ model })}
-        />
+        <div className="field-row">
+          <ModelPicker
+            profiles={[profile]}
+            current={profile}
+            lists={lists}
+            scopeNote="只改这个服务用的型号。"
+            onPick={(_, model) => onPatch({ model })}
+          />
+          {ollama && (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={checking}
+              title="看看 Ollama 现在的状态和装好的模型"
+              onClick={() => {
+                void checkOllama();
+                void lists.refresh(profile);
+              }}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              {checking ? "正在看…" : "刷新状态"}
+            </button>
+          )}
+        </div>
       </div>
+
+      {status && <p className="field-note">{status}</p>}
 
       <label className="field">
         <span>思考强度</span>
@@ -198,6 +309,35 @@ function ProfileCard(props: {
           ))}
         </select>
       </label>
+
+      {ollama && (
+        <>
+          <label className="field">
+            <span>上下文</span>
+            <select
+              value={profile.context}
+              onChange={(event) => onPatch({ context: Number(event.target.value) })}
+            >
+              {CONTEXT_OPTIONS.map((size) => (
+                <option key={size} value={size}>
+                  {size === 0 ? "按原文长短自动定" : size}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>模型留多久</span>
+            <select value={profile.keepAlive} onChange={(event) => onPatch({ keepAlive: event.target.value })}>
+              {KEEP_ALIVE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="field-note">留在显存里，下一次就不用等加载，但会一直占着显存。</p>
+        </>
+      )}
 
       {!fromFile && (
         <>
@@ -259,6 +399,8 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: emi
       model: preset.model,
       effort: preset.effort,
       connectionFile: "",
+      keepAlive: "",
+      context: 0,
       hasKey: false
     };
     update((current) => ({
@@ -300,7 +442,7 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: emi
         <section className="settings-section">
           <h3>模型服务</h3>
           <p className="settings-help">
-            OpenAI、Google、Anthropic 各走自家的接口；Ollama、LM Studio 和其他服务走 OpenAI 兼容接口。
+            OpenAI、Google、Anthropic 和 Ollama 各走自家的接口；LM Studio 和其他服务走 OpenAI 兼容接口。
           </p>
 
           {settings.profiles.map((profile) => (
@@ -337,28 +479,40 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: emi
               ))}
             </select>
           </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={settings.translateOnPaste}
-              onChange={(event) => onChange({ translateOnPaste: event.target.checked })}
+        </section>
+
+        <section className="settings-section">
+          <h3>自动翻译</h3>
+          <p className="settings-help">
+            关着的，内容只放进原文框，按 Enter 才发给模型。开着的，超过 8000 字也会先等你确认。
+          </p>
+          <Toggle
+            checked={settings.pasteOnSummon && settings.translateOnSummon}
+            disabled={!settings.pasteOnSummon}
+            label="呼出带入剪贴板内容后"
+            hint={settings.pasteOnSummon ? `按 ${settings.hotkey} 呼出时。` : "要先打开下面的“呼出时带入剪贴板内容”。"}
+            onChange={(translateOnSummon) => onChange({ translateOnSummon })}
+          />
+          {!services.demo && (
+            <Toggle
+              checked={settings.translateOnCapture}
+              label="截图后"
+              hint={`按 ${settings.ocrHotkey} 或点右上角的截图时。框的时候按住 Shift，只复制文字，不翻译。`}
+              onChange={(translateOnCapture) => onChange({ translateOnCapture })}
             />
-            <span>
-              粘贴后直接翻译
-              <small>关着的时候，粘贴进输入框以后要按 Enter 才翻译。</small>
-            </span>
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={settings.autoExplain}
-              onChange={(event) => onChange({ autoExplain: event.target.checked })}
-            />
-            <span>
-              在原文里划选后直接解释
-              <small>关着的时候，划选完要点一下“解释选中部分”才会请求模型。</small>
-            </span>
-          </label>
+          )}
+          <Toggle
+            checked={settings.translateOnPaste}
+            label={services.demo ? "粘贴后" : "粘贴文字，或者放进图片后"}
+            hint={services.demo ? "往原文框里粘贴时。" : "图片粘贴、拖进来或打开都算。"}
+            onChange={(translateOnPaste) => onChange({ translateOnPaste })}
+          />
+          <Toggle
+            checked={settings.autoExplain}
+            label="在原文里划选后，直接解释"
+            hint="关着的时候，划选完要点一下“解释选中部分”才会请求模型。"
+            onChange={(autoExplain) => onChange({ autoExplain })}
+          />
         </section>
 
         <section className="settings-section">
@@ -415,23 +569,28 @@ export function SettingsPanel({ settings, services, lists, notice, onChange: emi
         </section>
 
         <section className="settings-section">
-          <h3>呼出和窗口</h3>
+          <h3>快捷键和窗口</h3>
           <div className="field">
-            <span>全局快捷键</span>
-            <HotkeyField value={settings.hotkey} onChange={(hotkey) => onChange({ hotkey })} />
+            <span>呼出窗口</span>
+            <HotkeyField name="呼出的快捷键" value={settings.hotkey} onChange={(hotkey) => onChange({ hotkey })} />
           </div>
+          {!services.demo && (
+            <div className="field">
+              <span>截图翻译</span>
+              <HotkeyField
+                name="截图翻译的快捷键"
+                value={settings.ocrHotkey}
+                onChange={(ocrHotkey) => onChange({ ocrHotkey })}
+              />
+            </div>
+          )}
           {notice && <p className="field-note field-warning">{notice}</p>}
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={settings.pasteOnSummon}
-              onChange={(event) => onChange({ pasteOnSummon: event.target.checked })}
-            />
-            <span>
-              呼出时带入剪贴板内容并直接翻译
-              <small>关着的时候，呼出只是把窗口叫到前面。窗口在前面时再按一次快捷键，会收回托盘。</small>
-            </span>
-          </label>
+          <Toggle
+            checked={settings.pasteOnSummon}
+            label="呼出时带入剪贴板内容"
+            hint={`${services.demo ? "" : "剪贴板里是图片，就先认出上面的字。"}关着的时候，呼出只是把窗口叫到前面。窗口在前面时再按一次快捷键，会收回托盘。`}
+            onChange={(pasteOnSummon) => onChange({ pasteOnSummon })}
+          />
           <div className="field field-gap">
             <span>窗口版式</span>
             <div className="segmented small" role="group" aria-label="窗口版式">

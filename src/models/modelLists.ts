@@ -1,3 +1,4 @@
+import { isOwnService } from "./catalog";
 import type { ModelInfo, ModelListing, ModelProfile } from "../types";
 
 export interface ListState {
@@ -29,7 +30,7 @@ const MINUTE = 60_000;
 const storageKey = (profileId: string) => PREFIX + profileId;
 
 /** 本机的模型说装就装，隔一分钟就再看一眼；云端半天看一次。 */
-const freshFor = (profile: ModelProfile) => (profile.provider === "compatible" ? MINUTE : 12 * 60 * MINUTE);
+const freshFor = (profile: ModelProfile) => (isOwnService(profile.provider) ? MINUTE : 12 * 60 * MINUTE);
 
 const slotKey = (profile: ModelProfile) =>
   JSON.stringify([profile.id, profile.provider, profile.baseUrl.trim(), profile.connectionFile.trim()]);

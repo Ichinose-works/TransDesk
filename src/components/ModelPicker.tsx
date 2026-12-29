@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, RefreshCw, TriangleAlert } from "lucide-react";
-import { catalog, sameModel, type CatalogItem } from "../models/catalog";
+import { catalog, isOwnService, sameModel, type CatalogItem } from "../models/catalog";
 import type { ModelLists } from "../models/modelLists";
 import type { ModelProfile } from "../types";
 import { lacksKey } from "./labels";
@@ -25,7 +25,7 @@ function serviceHint(profile: ModelProfile, profiles: ModelProfile[]): string {
   const namesakes = profiles.filter((item) => item.name.trim() === profile.name.trim());
   const twins = namesakes.filter((item) => where(item) === where(profile));
   if (twins.length > 1) return `${where(profile)}，第 ${twins.indexOf(profile) + 1} 个`;
-  return namesakes.length > 1 || profile.provider === "compatible" ? where(profile) : "";
+  return namesakes.length > 1 || isOwnService(profile.provider) ? where(profile) : "";
 }
 
 function ago(at: number): string {
@@ -36,12 +36,17 @@ function ago(at: number): string {
   return `${Math.floor(minutes / 60 / 24)} 天前更新`;
 }
 
-const MISSING = "服务的列表里没有它，可能已经停用，也可能只是没列出来";
+/** 列表里没有选着的型号时怎么说。Ollama 列的就是装好的，没有就是没装；别家可能只是没列出来。 */
+const missingText = (profile: ModelProfile) =>
+  profile.provider === "ollama"
+    ? { short: "没有安装", long: "Ollama 里没有装这个型号" }
+    : { short: "不在列表里", long: "服务的列表里没有它，可能已经停用，也可能只是没列出来" };
 
 /** 点开就能换服务和型号。选好就收起，不会顺带发出请求；按 Esc 或点别处，什么都不变。 */
 export function ModelPicker({ profiles, current, lists, scopeNote, onPick, onManage }: Props) {
   useSyncExternalStore(lists.subscribe, lists.snapshot);
   const panelId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
@@ -113,7 +118,7 @@ export function ModelPicker({ profiles, current, lists, scopeNote, onPick, onMan
         data-model={id}
         className="model-row"
         aria-current={active || undefined}
-        title={warn ? `${id}\n${MISSING}` : id}
+        title={warn ? `${id}\n${missingText(profile).long}` : id}
         onClick={() => pick(profile, active ? current.model : id)}
       >
         <Check size={14} aria-hidden="true" className={active ? undefined : "is-hidden"} />
@@ -179,7 +184,7 @@ export function ModelPicker({ profiles, current, lists, scopeNote, onPick, onMan
     if (kept && matches(kept) && !listed.some((item) => sameModel(item.id, kept))) {
       const item = items.find((candidate) => sameModel(candidate.id, kept));
       const gone = models !== null && !item;
-      const note = gone ? "不在列表里" : (item?.folded ?? (profile.id === current.id ? "" : "默认"));
+      const note = gone ? missingText(profile).short : (item?.folded ?? (profile.id === current.id ? "" : "默认"));
       rows.unshift(row(profile, kept, item?.name ?? kept, note, gone));
     }
     const typed = query.trim();
@@ -252,12 +257,13 @@ export function ModelPicker({ profiles, current, lists, scopeNote, onPick, onMan
   return (
     <>
       <button
+        ref={trigger}
         type="button"
         className="model-trigger"
         popoverTarget={panelId}
         aria-label={`模型，现在是 ${title || "还没选"}`}
         aria-haspopup="dialog"
-        title={missing ? `${title}\n${MISSING}` : title}
+        title={missing ? `${title}\n${missingText(current).long}` : title}
       >
         {missing && <TriangleAlert size={14} aria-hidden="true" className="is-warning" />}
         {!single && <span className="model-trigger-service">{current.name}</span>}
@@ -272,6 +278,11 @@ export function ModelPicker({ profiles, current, lists, scopeNote, onPick, onMan
         aria-label="选择模型"
         className="model-menu"
         onKeyDown={onKeyDown}
+        onBlur={(event) => {
+          // 焦点去了别处，比如快捷键带着新内容呼出，就别再挡着。点按钮收起由按钮自己管。
+          const to = event.relatedTarget;
+          if (to && to !== trigger.current && !event.currentTarget.contains(to)) event.currentTarget.hidePopover();
+        }}
         onToggle={(event) => {
           const opened = event.newState === "open";
           setOpen(opened);

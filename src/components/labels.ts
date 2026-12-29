@@ -1,3 +1,4 @@
+import { isOwnService } from "../models/catalog";
 import type { Effort, ModelProfile, Provider, TargetLang } from "../types";
 
 export const TARGET_OPTIONS: { value: TargetLang; short: string; long: string }[] = [
@@ -19,7 +20,7 @@ export interface ProviderPreset {
 }
 
 /**
- * 四种接口各自的预填值。模型名只是起点，填好密钥后可以刷新出服务实际提供的列表。
+ * 五种接口各自的预填值。模型名只是起点，填好密钥后可以刷新出服务实际提供的列表。
  * 翻译不需要深想，云端三家的思考强度都预填“低”，免得等很久才出字。
  */
 export const PROVIDER_PRESETS: ProviderPreset[] = [
@@ -51,10 +52,19 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     keyHint: "粘贴 Anthropic 的密钥"
   },
   {
+    provider: "ollama",
+    label: "Ollama",
+    name: "Ollama",
+    baseUrl: "http://127.0.0.1:11434",
+    model: "",
+    effort: "none",
+    keyHint: "一般不用填"
+  },
+  {
     provider: "compatible",
-    label: "OpenAI 兼容（Ollama 等）",
-    name: "本地 Ollama",
-    baseUrl: "http://127.0.0.1:11434/v1",
+    label: "OpenAI 兼容（LM Studio 等）",
+    name: "兼容服务",
+    baseUrl: "http://127.0.0.1:1234/v1",
     model: "",
     effort: "none",
     keyHint: "本机服务一般不用填"
@@ -73,23 +83,37 @@ export const EFFORT_OPTIONS: { value: Effort; label: string }[] = [
   { value: "high", label: "高" }
 ];
 
-/** 第一次运行时的服务列表：四种接口各一个，都还没有密钥。 */
+/** Ollama 用完以后模型留多久。 */
+export const KEEP_ALIVE_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "跟随 Ollama（一般 5 分钟）" },
+  { value: "30m", label: "30 分钟" },
+  { value: "2h", label: "2 小时" },
+  { value: "-1", label: "一直留着" },
+  { value: "0", label: "用完就放掉" }
+];
+
+/** 0 是自动。 */
+export const CONTEXT_OPTIONS = [0, 4096, 8192, 16384, 32768, 65536, 131072];
+
+/** 第一次运行时的服务列表：除了兼容接口，每种各一个，都还没有密钥。 */
 export function defaultProfiles(): ModelProfile[] {
-  return PROVIDER_PRESETS.map((preset) => ({
-    id: preset.provider === "compatible" ? "ollama" : preset.provider,
+  return PROVIDER_PRESETS.filter((preset) => preset.provider !== "compatible").map((preset) => ({
+    id: preset.provider,
     name: preset.name,
     provider: preset.provider,
     baseUrl: preset.baseUrl,
     model: preset.model,
     effort: preset.effort,
     connectionFile: "",
+    keepAlive: "",
+    context: 0,
     hasKey: false
   }));
 }
 
-/** 云端三家没有密钥就用不了；本机服务一般不设密钥。 */
+/** 云端三家没有密钥就用不了。 */
 export function lacksKey(profile: ModelProfile): boolean {
-  return profile.provider !== "compatible" && !profile.hasKey;
+  return !isOwnService(profile.provider) && !profile.hasKey;
 }
 
 export function profileLabel(profile: ModelProfile): string {

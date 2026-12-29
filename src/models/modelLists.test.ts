@@ -10,6 +10,8 @@ const profile = (patch: Partial<ModelProfile> = {}): ModelProfile => ({
   model: "",
   effort: "default",
   connectionFile: "",
+  keepAlive: "",
+  context: 0,
   hasKey: true,
   ...patch
 });
