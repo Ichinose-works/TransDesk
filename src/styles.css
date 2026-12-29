@@ -1375,12 +1375,52 @@ input[type="radio"] {
   cursor: zoom-out;
 }
 
-.image-view img {
+.image-view img,
+.image-view canvas {
   display: block;
   max-width: 100%;
   margin: 0 auto;
   border: 1px solid var(--line);
   border-radius: 6px;
+}
+
+.picture {
+  cursor: zoom-in;
+}
+
+.picture canvas {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.picture-kind {
+  width: fit-content;
+  margin-top: 10px;
+}
+
+.picture-problem {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--warn);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-note .link-button,
+.field-status .link-button {
+  margin-left: 6px;
+}
+
+.field-status {
+  flex: 1;
+  min-width: 0;
+}
+
+.field-status .link-button:first-child {
+  margin-left: 0;
 }
 
 .image-view .icon-button {

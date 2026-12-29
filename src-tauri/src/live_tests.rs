@@ -76,6 +76,23 @@ async fn live_translation_streams_in_pieces() {
     assert!(!outcome.text.contains("<text>"), "译文里不该带着标签");
 }
 
+/// 译图靠标号把译文放回原位，漏了标号就放不回去。
+#[tokio::test]
+#[ignore = "要连真实的模型服务"]
+async fn live_picture_text_comes_back_with_its_numbers() {
+    let connection = connection();
+    let pieces = ["Incoming shipments", "Export list", "Every crate that arrives at the north dock is listed here."];
+    let pieces = pieces.map(str::to_owned);
+    let (outcome, _) = ask(&connection, &prompts::translate_pieces(&pieces, &[0, 1, 2], "auto")).await;
+    println!("{}", outcome.text);
+    let lines: Vec<&str> = outcome.text.lines().filter(|line| !line.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 3);
+    for (index, line) in lines.iter().enumerate() {
+        assert!(line.starts_with(&format!("⟦{}⟧", index + 1)), "{line}");
+        assert!(!line.contains(&pieces[index]), "译文里不该还有原文：{line}");
+    }
+}
+
 /// 兼容接口的默认上下文装不下这么长的原文，译到一半就断。
 #[tokio::test]
 #[ignore = "要连真实的模型服务，而且要跑一两分钟"]

@@ -1,7 +1,9 @@
 mod capture;
 mod commands;
 mod desktop;
+mod erase;
 mod error;
+mod inpaint;
 mod label;
 #[cfg(test)]
 mod live_tests;
@@ -23,6 +25,7 @@ use std::{
 
 use image::RgbImage;
 use reqwest::Client;
+use serde::Deserialize;
 use tauri::Manager;
 use tokio::sync::watch;
 
@@ -45,6 +48,8 @@ pub struct AppState {
     ocr: Arc<ocr::Reader>,
     /// 只放在内存里，原文框里不再是它的文字时就丢掉。
     picture: Mutex<Picture>,
+    /// 下载来的模型放在这里。
+    models: PathBuf,
 }
 
 /// 正在识字的那张图。解码和旋转都要花时间，做完时用户可能已经换了一张，或者不要了，
@@ -53,6 +58,16 @@ pub struct AppState {
 struct Picture {
     ticket: u64,
     image: Option<Arc<RgbImage>>,
+    /// 同一张图擦掉了文字的样子。
+    cleaned: Option<Arc<RgbImage>>,
+}
+
+/// 界面可以要的两种图。
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layer {
+    Original,
+    Cleaned,
 }
 
 /// 一次正在进行的请求。用完自动从登记表里划掉。
@@ -102,13 +117,34 @@ impl AppState {
         if let Ok(mut picture) = self.picture.lock() {
             if picture.ticket == ticket {
                 picture.image = image.map(Arc::new);
+                picture.cleaned = None;
             }
         }
     }
 
     fn picture(&self) -> Result<Arc<RgbImage>, String> {
-        let current = self.picture.lock().ok().and_then(|picture| picture.image.clone());
+        self.layer(Layer::Original).map(|(_, image)| image)
+    }
+
+    /// 连同这张图的号一起给，处理完要交回来时用。
+    fn layer(&self, layer: Layer) -> Result<(u64, Arc<RgbImage>), String> {
+        let current = self.picture.lock().ok().and_then(|picture| {
+            let image = match layer {
+                Layer::Original => &picture.image,
+                Layer::Cleaned => &picture.cleaned,
+            };
+            Some((picture.ticket, image.clone()?))
+        });
         current.ok_or_else(|| "图片已经不在了，重新截图或打开一次。".to_owned())
+    }
+
+    /// 擦字和补图都要花时间，做完时图已经换了就作废。
+    fn set_cleaned(&self, ticket: u64, image: RgbImage) {
+        if let Ok(mut picture) = self.picture.lock() {
+            if picture.ticket == ticket && picture.image.is_some() {
+                picture.cleaned = Some(Arc::new(image));
+            }
+        }
     }
 
     fn cancel(&self, id: &str) {
@@ -152,6 +188,7 @@ pub fn run() {
                 active: Mutex::new(HashMap::new()),
                 ocr: Arc::new(ocr::Reader::new(app.path().resource_dir()?.join("ocr"))),
                 picture: Mutex::default(),
+                models: app.path().app_local_data_dir()?.join("models"),
             });
 
             let mut problems: Vec<String> = loaded.problem.into_iter().collect();
@@ -186,6 +223,16 @@ pub fn run() {
             commands::rotate_image,
             commands::image_preview,
             commands::recognize_image,
+            commands::translate_pieces,
+            commands::clean_image,
+            commands::inpaint_image,
+            commands::image_layer,
+            commands::redraw_image,
+            commands::copy_image,
+            commands::save_image,
+            commands::inpainter_status,
+            commands::download_inpainter,
+            commands::remove_inpainter,
             commands::close_image,
         ])
         .run(tauri::generate_context!())
@@ -209,6 +256,7 @@ mod tests {
             active: Mutex::new(HashMap::new()),
             ocr: Arc::new(ocr::Reader::new(PathBuf::new())),
             picture: Mutex::default(),
+            models: PathBuf::new(),
         }
     }
 
@@ -226,6 +274,21 @@ mod tests {
         state.set_picture(state.next_picture(), None);
         state.set_picture(late, Some(RgbImage::new(9, 9)));
         assert!(state.picture().is_err());
+    }
+
+    #[test]
+    fn a_cleaned_picture_belongs_to_the_picture_it_was_made_from() {
+        let state = state();
+        state.set_picture(state.next_picture(), Some(RgbImage::new(2, 2)));
+        let (ticket, _) = state.layer(Layer::Original).unwrap();
+        state.set_cleaned(ticket, RgbImage::new(2, 2));
+        assert!(state.layer(Layer::Cleaned).is_ok());
+
+        // 换了一张：旧的擦字结果丢掉，还没做完的交回来也不收。
+        state.set_picture(state.next_picture(), Some(RgbImage::new(3, 3)));
+        assert!(state.layer(Layer::Cleaned).is_err());
+        state.set_cleaned(ticket, RgbImage::new(2, 2));
+        assert!(state.layer(Layer::Cleaned).is_err());
     }
 
     #[test]

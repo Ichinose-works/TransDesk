@@ -7,6 +7,7 @@ pub mod decisions;
 pub mod google;
 pub mod ollama;
 pub mod openai;
+pub mod redraw;
 
 use std::{fs, time::Duration};
 

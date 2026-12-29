@@ -63,6 +63,16 @@ export interface Settings {
   ocrHotkey: string;
   /** 识字结果里，把因为排版折开的行接成段。 */
   ocrMergeLines: boolean;
+  /** 原文来自图片时，结果显示成换好文字的图，而不是一段文字。 */
+  pictureView: boolean;
+  redraw: RedrawSettings;
+}
+
+/** 用云端的图像模型把整张图重画一遍。没选服务就是不用。 */
+export interface RedrawSettings {
+  /** 只能是 OpenAI 或 Google 的服务。 */
+  profileId: string | null;
+  model: string;
 }
 
 export interface Range {
@@ -81,6 +91,10 @@ export interface TranslateMeta {
   detected?: string;
   /** 模型输出到了长度上限，译文可能没写完。 */
   truncated?: boolean;
+  /** 图上有几段没译出来，留着原文。 */
+  missing?: number;
+  /** 模型没有分段回答，只有一整段译文，放不回图上。 */
+  unplaced?: boolean;
 }
 
 export interface LookupRequest {
@@ -132,6 +146,20 @@ export interface SpanExplanation {
   target?: string;
   /** 可以接着查完整词条的词。 */
   entryTerm?: string;
+}
+
+/** 图上的文字分段翻译。 */
+export interface PiecesRequest {
+  /** 空着的不翻，只占位置。 */
+  pieces: string[];
+  target: TargetLang;
+  model: ModelProfile;
+}
+
+export interface PiecesResult {
+  /** 和 pieces 一一对应，没译出来的是空的。 */
+  outputs: (string | undefined)[];
+  truncated: boolean;
 }
 
 export interface DecideRequest {
@@ -190,12 +218,26 @@ export interface OllamaStatus {
   loaded: { name: string; size: number; vram: number; context: number }[];
 }
 
+/** 原图里的一个四边形，从左上角起顺时针，坐标是像素。 */
+export type Quad = [[number, number], [number, number], [number, number], [number, number]];
+
+/** 一段文字（表格是一格）在图上占的地方，一行一个框。 */
+export interface Area {
+  quads: Quad[];
+  vertical: boolean;
+}
+
 /** 从图上认出来的文字。 */
 export interface OcrReading {
   /** 照图上的换行来。 */
   lines: string;
   /** 把因为排版折开的行接成段。 */
   paragraphs: string;
+  /** 上面两份文字按换行和制表符切开，每一格在图上的位置。 */
+  lineAreas: Area[];
+  paragraphAreas: Area[];
+  /** paragraphAreas 里有些是一句话折成的几行，这里把它们的序号串在一起。 */
+  flows: number[][];
 }
 
 /** 本机识字。图片留在后端，一次只有一张。Demo 里没有。 */
@@ -209,4 +251,53 @@ export interface OcrService {
   preview(): Promise<Blob>;
   read(signal: AbortSignal): Promise<OcrReading>;
   close(): Promise<void>;
+}
+
+/** 一段原文在图上的样子，长度是原图的像素。各项的意思见后端的 erase::Spot。 */
+export interface Spot {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  angle: number;
+  vertical: boolean;
+  rows: number;
+  line: number;
+  pitch: number;
+  glyphs: number;
+  coverage: number;
+  align: "left" | "center" | "right";
+  left: number;
+  right: number;
+  below: number;
+  ink: [number, number, number];
+  paper: [number, number, number];
+  outline: [number, number, number] | null;
+  busy: boolean;
+  quads: Quad[];
+}
+
+export interface CleanedPicture {
+  width: number;
+  height: number;
+  spots: Spot[];
+}
+
+/** 在图片上直接换文字。用的是 OcrService 打开的那张图。Demo 里没有。 */
+export interface PictureService {
+  /** 擦掉这些地方的原文。擦好的图用 layer 取。 */
+  clean(areas: Area[], signal: AbortSignal): Promise<CleanedPicture>;
+  /** 用补图模型重画这些地方的背景，再用 layer 取。 */
+  inpaint(areas: Area[], onProgress: (part: number) => void, signal: AbortSignal): Promise<void>;
+  layer(name: "original" | "cleaned"): Promise<Blob>;
+  /** 把整张图发给云端的图像模型，照着译文重画。 */
+  redraw(model: ModelProfile, replacements: { source: string; translation: string }[], signal: AbortSignal): Promise<Blob>;
+  copy(picture: Blob): Promise<void>;
+  /** 让用户选地方存。取消了就返回 false。 */
+  save(picture: Blob): Promise<boolean>;
+  inpainter: {
+    status(): Promise<{ ready: boolean; size: number }>;
+    download(onProgress: (received: number) => void, signal: AbortSignal): Promise<void>;
+    remove(): Promise<void>;
+  };
 }

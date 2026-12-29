@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Engine } from "../engine";
+import { alone, readPieces, unchanged } from "../picture/pieces";
 import type { Entry, SpanExplanation } from "../types";
 
 type StreamEvent = { type: "delta"; text: string };
@@ -32,26 +33,77 @@ export async function call<T>(command: string, args: Record<string, unknown>, si
   }
 }
 
+/** 调一个边写边送回文字的命令。 */
+async function stream(
+  command: string,
+  args: Record<string, unknown>,
+  onDelta: (chunk: string) => void,
+  signal: AbortSignal
+): Promise<{ text: string; truncated: boolean }> {
+  let seen = "";
+  let finished = false;
+  const channel = new Channel<StreamEvent>();
+  channel.onmessage = (event) => {
+    if (finished || event.type !== "delta") return;
+    seen += event.text;
+    onDelta(event.text);
+  };
+  const done = await call<{ text: string; truncated: boolean }>(command, { ...args, onEvent: channel }, signal);
+  finished = true;
+  // 命令的返回可能比最后几块先到，这里把还没送到的尾巴补上。
+  if (done.text.length > seen.length && done.text.startsWith(seen)) onDelta(done.text.slice(seen.length));
+  return done;
+}
+
 /** 桌面版的引擎：请求都交给 Tauri 后端，密钥不经过界面。 */
 export const tauriEngine: Engine = {
   async translate(req, onDelta, signal) {
-    let seen = "";
-    let finished = false;
-    const channel = new Channel<StreamEvent>();
-    channel.onmessage = (event) => {
-      if (finished || event.type !== "delta") return;
-      seen += event.text;
-      onDelta(event.text);
-    };
-    const done = await call<{ text: string; truncated: boolean }>(
-      "translate",
-      { profile: req.model, text: req.text, target: req.target, onEvent: channel },
-      signal
-    );
-    finished = true;
-    // 命令的返回可能比最后几块先到，这里把还没送到的尾巴补上。
-    if (done.text.length > seen.length && done.text.startsWith(seen)) onDelta(done.text.slice(seen.length));
+    const { model: profile, text, target } = req;
+    const done = await stream("translate", { profile, text, target }, onDelta, signal);
     return { truncated: done.truncated };
+  },
+
+  async translatePieces(req, onProgress, signal) {
+    const { model: profile, pieces, target } = req;
+    const outputs: (string | undefined)[] = pieces.map(() => undefined);
+    const missing = () => pieces.flatMap((piece, index) => (piece !== "" && outputs[index] === undefined ? [index] : []));
+    const ask = async (only: number[]) => {
+      let raw = "";
+      const collect = (done: boolean) => {
+        for (const [index, text] of readPieces(raw, only, done)) outputs[index] = alone(pieces[index], text);
+        onProgress([...outputs]);
+      };
+      const done = await stream(
+        "translate_pieces",
+        { profile, pieces, only, target },
+        (chunk) => {
+          raw += chunk;
+          if (!signal.aborted) collect(false);
+        },
+        signal
+      );
+      raw = done.text;
+      collect(true);
+      return done.truncated;
+    };
+    const all = missing();
+    if (all.length === 1) {
+      // 只有一段就不用标号，照平常翻。
+      const [only] = all;
+      let text = "";
+      const done = await stream("translate", { profile, text: pieces[only], target }, (chunk) => {
+        text += chunk;
+        outputs[only] = text.replace(/\s*\n\s*/g, " ").trim() || undefined;
+        if (!signal.aborted) onProgress([...outputs]);
+      }, signal);
+      return { outputs, truncated: done.truncated };
+    }
+    let truncated = await ask(all);
+    // 小模型偶尔会漏掉几段，或者把大半张图照抄一遍，只补问这些。一段也没有就不是漏，再问也一样。
+    const same = all.filter((index) => /\p{L}/u.test(pieces[index]) && unchanged(pieces[index], outputs[index] ?? ""));
+    const left = same.length > 2 && same.length * 2 > all.length ? [...missing(), ...same] : missing();
+    if (!truncated && left.length > 0 && missing().length < all.length) truncated = await ask(left);
+    return { outputs, truncated };
   },
 
   lookup(req, signal) {

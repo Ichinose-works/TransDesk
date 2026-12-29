@@ -128,6 +128,21 @@ export function profileLabel(profile: ModelProfile): string {
   return profile.model ? `${profile.name} · ${profile.model}` : profile.name;
 }
 
+export function reason(err: unknown): string {
+  if (typeof err === "string") return err;
+  return err instanceof Error ? err.message : "未知原因";
+}
+
+/**
+ * 能改图的型号，头一个是预填的。2026-12-28 核对：
+ * https://developers.openai.com/api/docs/guides/image-generation
+ * https://aistudio.google.com/docs/image-generation
+ */
+export const REDRAW_MODELS: Partial<Record<Provider, string[]>> = {
+  openai: ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"],
+  google: ["gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3-pro-image"]
+};
+
 /** 决策模型只有 OpenAI 和 Google 有，名字是各家固定的。 */
 export function decisionModelName(provider: Provider): string | null {
   if (provider === "openai") return "gpt-6-luna";

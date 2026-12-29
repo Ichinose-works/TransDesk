@@ -7,6 +7,7 @@ import { suggestModel } from "../components/ollama";
 import type { Layout, ModelProfile, Settings, SettingsServices } from "../types";
 import { tauriEngine } from "./tauriEngine";
 import { tauriOcr } from "./tauriOcr";
+import { tauriPicture } from "./tauriPicture";
 
 interface Bootstrap {
   settings: Settings;
@@ -151,6 +152,7 @@ export default function DesktopApp() {
       services={services}
       incoming={incoming}
       ocr={tauriOcr}
+      pictures={tauriPicture}
       picture={picture}
       onHide={() => void invoke("hide_window")}
       onCopy={(text) => invoke("copy_text", { text })}

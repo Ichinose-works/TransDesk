@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isAbort } from "../engine";
 import type { OcrReading, OcrService } from "../types";
+import { reason } from "./labels";
 
 /** 原文是从哪张图上认出来的。 */
 export interface SourceImage {
@@ -23,11 +24,6 @@ export interface ReadOptions {
 }
 
 const NOTHING_FOUND = "图上没有认出文字。字太小就放大再截，图片横着就转正再认。";
-
-function reason(err: unknown): string {
-  if (typeof err === "string") return err;
-  return err instanceof Error ? err.message : "未知原因";
-}
 
 /** 管着原文框上方的那张图：准备、取预览、认字。认好了交给 onRead，原文框里原来的内容到那时才换掉。 */
 export function useSourceImage(
