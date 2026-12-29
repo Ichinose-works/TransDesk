@@ -13,6 +13,7 @@ use crate::{error::AppResult, secrets};
 
 pub const FILE_NAME: &str = "settings.json";
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+X";
+pub const DEFAULT_OCR_HOTKEY: &str = "Ctrl+Alt+Shift+X";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -21,7 +22,9 @@ pub enum Provider {
     Openai,
     Google,
     Anthropic,
-    /// OpenAI 兼容接口：Ollama、LM Studio 和各种中转服务。
+    /// Ollama 自己的接口，本机或局域网里的都行。
+    Ollama,
+    /// OpenAI 兼容接口：LM Studio 和各种中转服务。
     Compatible,
 }
 
@@ -58,6 +61,10 @@ pub struct Profile {
     pub effort: Effort,
     /// 可选：一个含 base_url 和 api_key 的 JSON 文件。填了就从它读地址和密钥。
     pub connection_file: String,
+    /// 只对 Ollama 有用：用完以后模型在显存里留多久，如 30m、-1（一直留着）。空着跟随 Ollama 的设置。
+    pub keep_alive: String,
+    /// 只对 Ollama 有用：上下文长度。0 是按原文长短自动定。
+    pub context: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -74,11 +81,17 @@ pub struct Settings {
     pub active_profile_id: String,
     pub target: String,
     pub auto_explain: bool,
+    /// 三个来源各有一个开关：粘贴或放进图片、呼出时带入、截图。关着的只填进原文框，不请求模型。
     pub translate_on_paste: bool,
+    pub translate_on_summon: bool,
+    pub translate_on_capture: bool,
     pub paste_on_summon: bool,
     pub hotkey: String,
     pub layout: Layout,
     pub decision: DecisionSettings,
+    pub ocr_hotkey: String,
+    /// 识字结果里，把因为排版折开的行接成段。
+    pub ocr_merge_lines: bool,
 }
 
 impl Default for Settings {
@@ -90,10 +103,14 @@ impl Default for Settings {
             target: "auto".into(),
             auto_explain: false,
             translate_on_paste: false,
+            translate_on_summon: true,
+            translate_on_capture: true,
             paste_on_summon: true,
             hotkey: DEFAULT_HOTKEY.into(),
             layout: Layout::Wide,
             decision: DecisionSettings::default(),
+            ocr_hotkey: DEFAULT_OCR_HOTKEY.into(),
+            ocr_merge_lines: true,
         }
     }
 }
@@ -165,6 +182,7 @@ pub fn sanitize(mut settings: Settings) -> Settings {
         profile.base_url = profile.base_url.trim().trim_end_matches('/').to_owned();
         profile.model = profile.model.trim().to_owned();
         profile.connection_file = profile.connection_file.trim().to_owned();
+        profile.keep_alive = profile.keep_alive.trim().to_owned();
         !profile.id.is_empty() && seen.insert(profile.id.clone())
     });
     if !matches!(settings.target.as_str(), "auto" | "zh" | "en" | "ja") {
@@ -185,9 +203,14 @@ pub fn sanitize(mut settings: Settings) -> Settings {
     if !decider_ok {
         settings.decision.profile_id = None;
     }
-    settings.hotkey = settings.hotkey.trim().to_owned();
-    if settings.hotkey.is_empty() {
-        settings.hotkey = DEFAULT_HOTKEY.into();
+    for (hotkey, default) in [
+        (&mut settings.hotkey, DEFAULT_HOTKEY),
+        (&mut settings.ocr_hotkey, DEFAULT_OCR_HOTKEY),
+    ] {
+        *hotkey = hotkey.trim().to_owned();
+        if hotkey.is_empty() {
+            *hotkey = default.into();
+        }
     }
     settings
 }
@@ -224,6 +247,8 @@ mod tests {
         assert!(!settings.auto_explain, "划选直接解释默认关");
         assert!(!settings.translate_on_paste, "粘贴后直接翻译默认关");
         assert!(settings.paste_on_summon);
+        assert!(settings.translate_on_summon && settings.translate_on_capture);
+        assert_eq!(settings.ocr_hotkey, "Ctrl+Alt+Shift+X");
         assert_eq!(settings.hotkey, "Ctrl+Alt+X");
         assert_eq!(settings.layout, Layout::Wide);
         assert!(!settings.decision.enabled);

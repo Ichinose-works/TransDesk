@@ -6,6 +6,8 @@
 //! cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture live_
 //! ```
 //!
+//! 要测 Ollama 自己的接口，就不给连接文件，改成 `$env:TRANSDESK_LIVE_OLLAMA = "http://127.0.0.1:11434"`。
+//!
 //! 走的是和应用一样的路：读连接文件、拼请求、读流、解析结果。密钥不会打印出来。
 
 use reqwest::Client;
@@ -20,12 +22,17 @@ use crate::{
 const SOURCE: &str = "The board voted to table the proposal until the new figures come in.";
 
 fn connection() -> Connection {
-    let file = std::env::var("TRANSDESK_LIVE_CONNECTION_FILE")
-        .expect("先设置 TRANSDESK_LIVE_CONNECTION_FILE");
+    let ollama = std::env::var("TRANSDESK_LIVE_OLLAMA").ok();
+    let file = match ollama {
+        Some(_) => String::new(),
+        None => std::env::var("TRANSDESK_LIVE_CONNECTION_FILE")
+            .expect("先设置 TRANSDESK_LIVE_CONNECTION_FILE 或 TRANSDESK_LIVE_OLLAMA"),
+    };
     let profile = Profile {
         id: "live-test".into(),
         name: "live".into(),
-        provider: Provider::Compatible,
+        provider: if ollama.is_some() { Provider::Ollama } else { Provider::Compatible },
+        base_url: ollama.unwrap_or_default(),
         model: std::env::var("TRANSDESK_LIVE_MODEL").unwrap_or_else(|_| "qwen3.5:4b".into()),
         effort: Effort::None,
         connection_file: file,
@@ -67,6 +74,20 @@ async fn live_translation_streams_in_pieces() {
         "英文原文按自动方向应该译成中文"
     );
     assert!(!outcome.text.contains("<text>"), "译文里不该带着标签");
+}
+
+/// 兼容接口的默认上下文装不下这么长的原文，译到一半就断。
+#[tokio::test]
+#[ignore = "要连真实的模型服务，而且要跑一两分钟"]
+async fn live_a_long_text_is_translated_to_the_end() {
+    let connection = connection();
+    let source: Vec<String> = (1..=120)
+        .map(|n| format!("第{n}段。港口办公室在一个安静的早晨登记了编号为{}的货物，值班员记下了天气和船员的状况。", 1000 + n))
+        .collect();
+    let (outcome, _) = ask(&connection, &prompts::translate(&source.join("\n"), "en")).await;
+    println!("原文 {} 字，译文结尾：{}", source.join("\n").chars().count(), outcome.text.lines().last().unwrap());
+    assert!(!outcome.truncated);
+    assert!(outcome.text.contains("1001") && outcome.text.contains("1120"), "开头和结尾都要在");
 }
 
 #[tokio::test]

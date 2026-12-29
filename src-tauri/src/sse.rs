@@ -1,4 +1,4 @@
-//! 把流式响应的字节切成一个个 SSE 事件。四家接口的流式输出都是这种格式。
+//! 把流式响应的字节切成一个个事件。云端几家和兼容接口用 SSE，Ollama 自己的接口是一行一个 JSON。
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
@@ -11,15 +11,21 @@ pub struct SseEvent {
 #[derive(Default)]
 pub struct SseParser {
     buffer: Vec<u8>,
+    lines: bool,
 }
 
 impl SseParser {
+    /// 一行就是一个事件，没有 data: 这样的前缀。
+    pub fn lines() -> Self {
+        Self { buffer: Vec::new(), lines: true }
+    }
+
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         self.buffer.extend_from_slice(chunk);
         let mut events = Vec::new();
-        while let Some((end, separator)) = find_boundary(&self.buffer) {
+        while let Some((end, separator)) = self.boundary() {
             let block: Vec<u8> = self.buffer.drain(..end + separator).take(end).collect();
-            if let Some(event) = parse_block(&block) {
+            if let Some(event) = self.parse(&block) {
                 events.push(event);
             }
         }
@@ -29,7 +35,22 @@ impl SseParser {
     /// 流结束时，最后一个事件后面可能没有空行。
     pub fn finish(&mut self) -> Option<SseEvent> {
         let block = std::mem::take(&mut self.buffer);
-        parse_block(&block)
+        self.parse(&block)
+    }
+
+    fn boundary(&self) -> Option<(usize, usize)> {
+        if self.lines {
+            return self.buffer.iter().position(|byte| *byte == b'\n').map(|end| (end, 1));
+        }
+        find_boundary(&self.buffer)
+    }
+
+    fn parse(&self, block: &[u8]) -> Option<SseEvent> {
+        if self.lines {
+            let data = String::from_utf8_lossy(block).trim().to_owned();
+            return (!data.is_empty()).then_some(SseEvent { event: None, data });
+        }
+        parse_block(block)
     }
 }
 
@@ -121,6 +142,15 @@ mod tests {
         let mut parser = SseParser::default();
         let events = parser.push(b": keep-alive\n\ndata: a\ndata: b\n\n");
         assert_eq!(data(&events), ["a\nb"]);
+    }
+
+    #[test]
+    fn json_lines_are_split_one_by_one() {
+        let mut parser = SseParser::lines();
+        assert_eq!(data(&parser.push(b"{\"a\":1}\n{\"b\"")), ["{\"a\":1}"]);
+        assert_eq!(data(&parser.push(b":2}\r\n\n")), ["{\"b\":2}"]);
+        parser.push(b"{\"c\":3}");
+        assert_eq!(parser.finish().map(|event| event.data), Some("{\"c\":3}".into()));
     }
 
     #[test]

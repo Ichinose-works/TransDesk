@@ -388,6 +388,27 @@ html.desktop .win {
   flex: 1;
 }
 
+/* 出现“解释选中部分”时一行要放得下；窗口再窄就换行。 */
+.pane.source .pane-foot {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.pane-foot button {
+  flex: none;
+  white-space: nowrap;
+}
+
+@container win (max-width: 759px) {
+  .pane.source .pane-foot:has(.ghost-button) .primary-button {
+    padding-right: 14px;
+  }
+
+  .pane.source .pane-foot:has(.ghost-button) .primary-button kbd {
+    display: none;
+  }
+}
+
 .win-status {
   display: flex;
   justify-content: space-between;
@@ -970,7 +991,8 @@ html.desktop .win {
   min-width: 0;
 }
 
-.field-row input {
+.field-row input,
+.field-row select {
   flex: 1;
   min-width: 0;
 }
@@ -1005,6 +1027,11 @@ html.desktop .win {
   color: var(--accent);
 }
 
+.field-note .link-button {
+  margin-left: 6px;
+  font-size: inherit;
+}
+
 .field-warning {
   color: var(--warn);
 }
@@ -1025,6 +1052,10 @@ html.desktop .win {
   accent-color: var(--accent);
 }
 
+.toggle.disabled {
+  color: var(--ink-3);
+}
+
 .toggle small {
   display: block;
   color: var(--ink-3);
@@ -1033,6 +1064,89 @@ html.desktop .win {
 
 input[type="radio"] {
   accent-color: var(--accent);
+}
+
+/* ---------- 原文来自哪张图 ---------- */
+
+.image-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.image-thumb {
+  flex: none;
+  width: 72px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--win-alt);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.image-thumb:hover {
+  border-color: var(--accent);
+}
+
+.image-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: left top;
+}
+
+.image-status {
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.image-status.failed {
+  color: var(--warn);
+}
+
+.image-status small {
+  display: block;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.icon-button.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.image-view {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  padding: 20px;
+  background: color-mix(in srgb, var(--win) 94%, transparent);
+  overflow: auto;
+  cursor: zoom-out;
+}
+
+.image-view img {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.image-view .icon-button {
+  position: fixed;
+  top: 6px;
+  right: 8px;
+  background: var(--win-alt);
 }
 
 /* ---------- 划选 ---------- */

@@ -1,17 +1,27 @@
+mod capture;
 mod commands;
 mod desktop;
 mod error;
+mod label;
 #[cfg(test)]
 mod live_tests;
+mod ocr;
 mod parse;
 mod prompts;
 mod providers;
 mod secrets;
 mod settings;
 mod sse;
+mod toast;
 
-use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
+use image::RgbImage;
 use reqwest::Client;
 use tauri::Manager;
 use tokio::sync::watch;
@@ -32,6 +42,17 @@ pub struct AppState {
     startup: Mutex<Startup>,
     /// 正在进行的请求，按界面给的 id 记着，用来取消。
     active: Mutex<HashMap<String, watch::Sender<bool>>>,
+    ocr: Arc<ocr::Reader>,
+    /// 只放在内存里，原文框里不再是它的文字时就丢掉。
+    picture: Mutex<Picture>,
+}
+
+/// 正在识字的那张图。解码和旋转都要花时间，做完时用户可能已经换了一张，或者不要了，
+/// 所以动手前先领一个号，交回来时号变了就作废。
+#[derive(Default)]
+struct Picture {
+    ticket: u64,
+    image: Option<Arc<RgbImage>>,
 }
 
 /// 一次正在进行的请求。用完自动从登记表里划掉。
@@ -67,6 +88,27 @@ impl AppState {
             id: id.to_owned(),
             cancel,
         }
+    }
+
+    /// 准备换一张图。之前领的号都作废。
+    fn next_picture(&self) -> u64 {
+        self.picture.lock().map_or(0, |mut picture| {
+            picture.ticket += 1;
+            picture.ticket
+        })
+    }
+
+    fn set_picture(&self, ticket: u64, image: Option<RgbImage>) {
+        if let Ok(mut picture) = self.picture.lock() {
+            if picture.ticket == ticket {
+                picture.image = image.map(Arc::new);
+            }
+        }
+    }
+
+    fn picture(&self) -> Result<Arc<RgbImage>, String> {
+        let current = self.picture.lock().ok().and_then(|picture| picture.image.clone());
+        current.ok_or_else(|| "图片已经不在了，重新截图或打开一次。".to_owned())
     }
 
     fn cancel(&self, id: &str) {
@@ -108,6 +150,8 @@ pub fn run() {
                     notice: None,
                 }),
                 active: Mutex::new(HashMap::new()),
+                ocr: Arc::new(ocr::Reader::new(app.path().resource_dir()?.join("ocr"))),
+                picture: Mutex::default(),
             });
 
             let mut problems: Vec<String> = loaded.problem.into_iter().collect();
@@ -125,6 +169,7 @@ pub fn run() {
             commands::set_profile_key,
             commands::delete_profile_key,
             commands::list_models,
+            commands::ollama_status,
             commands::translate,
             commands::lookup,
             commands::explain,
@@ -133,6 +178,13 @@ pub fn run() {
             commands::hide_window,
             commands::set_layout,
             commands::copy_text,
+            commands::start_capture,
+            commands::open_image,
+            commands::open_clipboard_image,
+            commands::rotate_image,
+            commands::image_preview,
+            commands::recognize_image,
+            commands::close_image,
         ])
         .run(tauri::generate_context!())
         .expect("TransDesk 启动失败");
@@ -153,7 +205,25 @@ mod tests {
                 notice: None,
             }),
             active: Mutex::new(HashMap::new()),
+            ocr: Arc::new(ocr::Reader::new(PathBuf::new())),
+            picture: Mutex::default(),
         }
+    }
+
+    #[test]
+    fn a_picture_that_arrives_late_does_not_replace_the_newer_one() {
+        let state = state();
+        let slow = state.next_picture();
+        let quick = state.next_picture();
+        state.set_picture(quick, Some(RgbImage::new(2, 2)));
+        state.set_picture(slow, Some(RgbImage::new(9, 9)));
+        assert_eq!(state.picture().unwrap().dimensions(), (2, 2));
+
+        // 不要了以后才解码完的，也不能再放回来占内存。
+        let late = state.next_picture();
+        state.set_picture(state.next_picture(), None);
+        state.set_picture(late, Some(RgbImage::new(9, 9)));
+        assert!(state.picture().is_err());
     }
 
     #[test]
