@@ -1,4 +1,4 @@
-import type { Entry, ModelProfile, Settings, SpanExplanation } from "../types";
+import type { Entry, ModelInfo, ModelProfile, Provider, Settings, SpanExplanation } from "../types";
 
 /** Demo 用的样例。全部是手写的，不来自任何模型。 */
 
@@ -290,6 +290,19 @@ export const SAMPLE_PROFILES: ModelProfile[] = [
     hasKey: false
   }
 ];
+
+/** 虚构的型号，各种情况都有一个：正常的、固定版本、要停用的、生图的、没说明用途的。 */
+export const SAMPLE_MODELS: Partial<Record<Provider, ModelInfo[]>> = {
+  openai: [
+    { id: "sample-cloud-model", text: true, created: 50 },
+    { id: "sample-cloud-mini", text: true, created: 40 },
+    { id: "sample-cloud-preview", created: 60 },
+    { id: "sample-cloud-model-2026-10-01", text: true, created: 50 },
+    { id: "sample-cloud-classic", text: true, created: 10, deprecated: true, retires: "2027-03-01" },
+    { id: "sample-cloud-image", created: 45 }
+  ],
+  ollama: [{ id: "sample-local-model" }, { id: "sample-local-large" }, { id: "sample-embed" }]
+};
 
 export const SAMPLE_SETTINGS: Settings = {
   profiles: SAMPLE_PROFILES,

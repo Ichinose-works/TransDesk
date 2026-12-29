@@ -28,11 +28,13 @@ import type {
 } from "../types";
 import { EntryCard } from "./EntryCard";
 import { ExplainCard, type ExplainView } from "./ExplainCard";
+import { ModelPicker } from "./ModelPicker";
 import { SettingsPanel } from "./SettingsPanel";
 import { SourceEditor } from "./SourceEditor";
 import { SourceImageBar } from "./SourceImageBar";
 import { useSourceImage, type ReadOptions } from "./useSourceImage";
-import { TARGET_OPTIONS, profileLabel } from "./labels";
+import { ModelLists } from "../models/modelLists";
+import { TARGET_OPTIONS, lacksKey, profileLabel } from "./labels";
 
 type Mode = "entry" | "translate";
 
@@ -201,6 +203,8 @@ export function TranslatorWindow(props: Props) {
   const [choice, setChoice] = useState<ModeChoice>("auto");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copied, setCopied] = useState<"source" | "output" | null>(null);
+  // Demo 说好了刷新就没，列表也只放内存里。
+  const [lists] = useState(() => new ModelLists(services, () => (services.demo ? null : window.localStorage)));
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const runCtrl = useRef<AbortController | null>(null);
@@ -209,6 +213,23 @@ export function TranslatorWindow(props: Props) {
 
   const model: ModelProfile | undefined =
     settings.profiles.find((profile) => profile.id === settings.activeProfileId) ?? settings.profiles[0];
+
+  // 先看一眼存着的列表，当前型号要是不在里面，不用点开也能看到提醒。改设置的时候不看，等关掉再说。
+  useEffect(() => {
+    if (model && !settingsOpen && !lacksKey(model)) void lists.restore(model);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lists, model?.id, settingsOpen]);
+
+  /** 换服务和型号。只管之后的请求，正在进行的那次用的还是它开始时的模型。 */
+  const pickModel = (profileId: string, name: string) => {
+    onSettingsChange({
+      ...settings,
+      activeProfileId: profileId,
+      profiles: settings.profiles.map((profile) => (profile.id === profileId ? { ...profile, model: name } : profile))
+    });
+    // 接着按 Enter 就能翻译。
+    inputRef.current?.focus();
+  };
 
   /** 决策模型借用的那个服务；没开、没选或没有密钥就是 null。 */
   const decider = useMemo(() => {
@@ -718,25 +739,23 @@ export function TranslatorWindow(props: Props) {
             ))}
           </select>
         </label>
-        <label className="picker">
+        <div className="picker">
           <span>模型</span>
           {model ? (
-            <select
-              value={model.id}
-              onChange={(event) => onSettingsChange({ ...settings, activeProfileId: event.target.value })}
-            >
-              {settings.profiles.map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profileLabel(profile)}
-                </option>
-              ))}
-            </select>
+            <ModelPicker
+              profiles={settings.profiles}
+              current={model}
+              lists={lists}
+              scopeNote="从下一次翻译或查词开始用，会一直记着。"
+              onPick={pickModel}
+              onManage={() => setSettingsOpen(true)}
+            />
           ) : (
             <button type="button" className="link-button" onClick={() => setSettingsOpen(true)}>
               去添加
             </button>
           )}
-        </label>
+        </div>
       </div>
 
       <div className="win-body">
@@ -931,6 +950,7 @@ export function TranslatorWindow(props: Props) {
         <SettingsPanel
           settings={settings}
           services={services}
+          lists={lists}
           notice={notice}
           onChange={onSettingsChange}
           onClose={() => setSettingsOpen(false)}

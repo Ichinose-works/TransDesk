@@ -27,6 +27,7 @@ const services: SettingsServices = {
   saveKey: (profileId, key) => invoke("set_profile_key", { profileId, key }),
   deleteKey: (profileId) => invoke("delete_profile_key", { profileId }),
   listModels: (profile) => invoke("list_models", { profile }),
+  modelScope: (profile) => invoke("model_scope", { profile }),
   ollamaStatus: (profile) => invoke("ollama_status", { profile })
 };
 

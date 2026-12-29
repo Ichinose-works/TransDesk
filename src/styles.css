@@ -326,6 +326,10 @@ html.desktop .win {
   font-size: 12.5px;
 }
 
+.picker > span {
+  flex: none;
+}
+
 .picker select {
   min-width: 0;
   max-width: 100%;
@@ -335,6 +339,243 @@ html.desktop .win {
   background: var(--win);
   color: var(--ink);
   font-size: 13px;
+}
+
+/* ---------- 模型选择器 ---------- */
+
+.model-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--win);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.model-trigger:hover {
+  border-color: var(--accent);
+}
+
+.model-trigger svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.model-trigger-service,
+.model-trigger-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-trigger-service {
+  flex: 0 3 auto;
+  color: var(--ink-3);
+}
+
+/* 太窄时只留型号，状态栏里还写着是哪个服务。 */
+@container win (max-width: 420px) {
+  .model-trigger-service {
+    display: none;
+  }
+}
+
+.field .model-trigger {
+  width: 100%;
+  padding: 5px 9px;
+}
+
+.field .model-trigger-name {
+  flex: 1;
+  text-align: left;
+}
+
+.model-menu {
+  width: min(400px, calc(100vw - 16px));
+  max-height: min(460px, calc(100vh - 16px));
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--win);
+  color: var(--ink);
+  font-size: 13px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.model-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 贴着按钮展开，上下哪边宽敞去哪边。不认锚点定位的旧浏览器会把它放在窗口中间，照样能用。 */
+@supports (position-area: bottom) {
+  .model-menu {
+    inset: auto;
+    margin: 4px 0;
+    max-width: calc(100% - 8px);
+    max-height: min(460px, calc(100% - 12px));
+    position-area: bottom span-left;
+    position-try: most-height flip-block;
+  }
+
+  .field .model-menu {
+    position-area: bottom span-right;
+  }
+}
+
+.model-menu .model-search {
+  flex: none;
+  width: calc(100% - 16px);
+  margin: 8px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--win);
+}
+
+.model-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 8px;
+}
+
+.model-group {
+  padding-bottom: 6px;
+}
+
+.model-group + .model-group {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.model-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.model-group-head small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-menu small {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.model-group-head .icon-button {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.model-service {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 60%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+}
+
+.model-row:hover,
+.model-row:focus-visible {
+  background: var(--accent-soft);
+}
+
+.model-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.model-row svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.model-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-row-name code {
+  color: var(--ink-3);
+  font: 12px var(--font-ui);
+}
+
+.model-row small {
+  max-width: 45%;
+  text-align: right;
+}
+
+.model-note {
+  margin: 0;
+  padding: 4px 8px 6px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.model-menu .model-more {
+  padding: 5px 8px 5px 30px;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.model-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.model-foot .link-button {
+  flex: none;
+}
+
+.model-trigger .is-warning,
+.model-menu .is-warning {
+  color: var(--warn);
+}
+
+.is-hidden {
+  visibility: hidden;
+}
+
+.is-spinning {
+  animation: spin 1s linear infinite;
 }
 
 .win-body {
@@ -1176,6 +1417,12 @@ input[type="radio"] {
   }
 }
 
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @keyframes rise {
   from {
     opacity: 0;
@@ -1191,7 +1438,8 @@ input[type="radio"] {
   .caret,
   .sense,
   .explain,
-  .settings {
+  .settings,
+  .is-spinning {
     animation: none;
   }
 }

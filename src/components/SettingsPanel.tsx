@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
+import type { ModelLists } from "../models/modelLists";
 import type { Effort, ModelProfile, Provider, Settings, SettingsServices, TargetLang } from "../types";
+import { ModelPicker } from "./ModelPicker";
 import {
   CONTEXT_OPTIONS,
   EFFORT_OPTIONS,
@@ -15,6 +17,7 @@ import { describeStatus, looksLikeOllama, suggestModel } from "./ollama";
 interface Props {
   settings: Settings;
   services: SettingsServices;
+  lists: ModelLists;
   notice?: string | null;
   onChange(next: Settings): void;
   onClose(): void;
@@ -92,21 +95,20 @@ function ProfileCard(props: {
   profile: ModelProfile;
   active: boolean;
   services: SettingsServices;
+  lists: ModelLists;
   onActivate(): void;
   onPatch(patch: Partial<ModelProfile>): void;
   onRemove(): void;
 }) {
-  const { profile, active, services, onActivate, onPatch, onRemove } = props;
+  const { profile, active, services, lists, onActivate, onPatch, onRemove } = props;
   const [keyDraft, setKeyDraft] = useState("");
   const [keyNote, setKeyNote] = useState<string | null>(null);
-  const [models, setModels] = useState<string[]>([]);
-  const [modelNote, setModelNote] = useState<string | null>(null);
-  const [loadingModels, setLoadingModels] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
   const preset = presetFor(profile.provider);
   const fromFile = profile.connectionFile.trim() !== "";
-  const listId = `models-${profile.id}`;
+  const [status, setStatus] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
   const ollama = profile.provider === "ollama";
   const model = useRef(profile.model);
   model.current = profile.model;
@@ -125,8 +127,7 @@ function ProfileCard(props: {
       keepAlive: "",
       context: 0
     });
-    setModels([]);
-    setModelNote(null);
+    setStatus(null);
   };
 
   const saveKey = async () => {
@@ -134,6 +135,7 @@ function ProfileCard(props: {
     if (!key) return;
     try {
       await services.saveKey(profile.id, key);
+      lists.forget(profile.id);
       setKeyDraft("");
       setKeyNote("密钥已存进 Windows 凭据库。");
       onPatch({ hasKey: true });
@@ -145,6 +147,7 @@ function ProfileCard(props: {
   const removeKey = async () => {
     try {
       await services.deleteKey(profile.id);
+      lists.forget(profile.id);
       setKeyNote("密钥已清除。");
       onPatch({ hasKey: false });
     } catch (err) {
@@ -156,21 +159,19 @@ function ProfileCard(props: {
   const checkOllama = async () => {
     const check = (checks.current += 1);
     const stillWanted = () => checks.current === check;
-    setLoadingModels(true);
+    setChecking(true);
     try {
-      const status = await services.ollamaStatus(profile);
+      const answer = await services.ollamaStatus(profile);
       if (!stillWanted()) return;
-      setModels(status.models.map((model) => model.name));
-      setModelNote(describeStatus(status));
-      const suggested = suggestModel(status);
+      setStatus(describeStatus(answer));
+      const suggested = suggestModel(answer);
       // 等答复的时候可能已经自己填了。
       if (model.current === "" && suggested) onPatch({ model: suggested });
     } catch (err) {
       if (!stillWanted()) return;
-      setModels([]);
-      setModelNote(reason(err));
+      setStatus(reason(err));
     } finally {
-      if (stillWanted()) setLoadingModels(false);
+      if (stillWanted()) setChecking(false);
     }
   };
 
@@ -181,26 +182,11 @@ function ProfileCard(props: {
     return () => {
       checks.current += 1;
       window.clearTimeout(timer);
-      setLoadingModels(false);
+      setChecking(false);
     };
     // 只在换了地址时重新问。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ollama, profile.baseUrl]);
-
-  const refreshModels = async () => {
-    if (ollama) return checkOllama();
-    setLoadingModels(true);
-    setModelNote(null);
-    try {
-      const found = await services.listModels(profile);
-      setModels(found);
-      setModelNote(found.length > 0 ? `拿到 ${found.length} 个模型，点模型名的输入框可以选。` : "服务没有返回可用的模型。");
-    } catch (err) {
-      setModelNote(`没拿到模型列表：${reason(err)}`);
-    } finally {
-      setLoadingModels(false);
-    }
-  };
 
   return (
     <div className="profile">
@@ -286,49 +272,32 @@ function ProfileCard(props: {
       <div className="field">
         <span>模型名</span>
         <div className="field-row">
-          {ollama && models.length > 0 ? (
-            <select
-              value={profile.model}
-              aria-label="模型名"
-              onChange={(event) => onPatch({ model: event.target.value })}
+          <ModelPicker
+            profiles={[profile]}
+            current={profile}
+            lists={lists}
+            scopeNote="只改这个服务用的型号。"
+            onPick={(_, model) => onPatch({ model })}
+          />
+          {ollama && (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={checking}
+              title="看看 Ollama 现在的状态和装好的模型"
+              onClick={() => {
+                void checkOllama();
+                void lists.refresh(profile);
+              }}
             >
-              {!models.includes(profile.model) && (
-                <option value={profile.model}>{profile.model ? `${profile.model}（没有安装）` : "还没选"}</option>
-              )}
-              {models.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              type="text"
-              value={profile.model}
-              spellCheck={false}
-              list={listId}
-              aria-label="模型名"
-              onChange={(event) => onPatch({ model: event.target.value })}
-            />
+              <RefreshCw size={14} aria-hidden="true" />
+              {checking ? "正在看…" : "刷新状态"}
+            </button>
           )}
-          <button
-            type="button"
-            className="ghost-button"
-            disabled={loadingModels}
-            title={ollama ? "看看 Ollama 现在的状态和装好的模型" : "向这个服务要一份可用模型的列表"}
-            onClick={refreshModels}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            {loadingModels ? "正在取…" : "刷新列表"}
-          </button>
         </div>
-        <datalist id={listId}>
-          {models.map((name) => (
-            <option key={name} value={name} />
-          ))}
-        </datalist>
       </div>
-      {modelNote && <p className="field-note">{modelNote}</p>}
+
+      {status && <p className="field-note">{status}</p>}
 
       <label className="field">
         <span>思考强度</span>
@@ -401,7 +370,7 @@ function ProfileCard(props: {
   );
 }
 
-export function SettingsPanel({ settings, services, notice, onChange: emit, onClose }: Props) {
+export function SettingsPanel({ settings, services, lists, notice, onChange: emit, onClose }: Props) {
   // 存密钥这类改动要等后端答复才落下来，其间别处可能又改了设置。
   // 所以每次都在最新的那份上改，不用渲染时拿到的旧值，免得把中间的改动盖回去。
   const latest = useRef(settings);
@@ -442,6 +411,7 @@ export function SettingsPanel({ settings, services, notice, onChange: emit, onCl
   };
 
   const removeProfile = (id: string) => {
+    lists.forget(id);
     update((current) => {
       const profiles = current.profiles.filter((profile) => profile.id !== id);
       return {
@@ -481,6 +451,7 @@ export function SettingsPanel({ settings, services, notice, onChange: emit, onCl
               profile={profile}
               active={settings.activeProfileId === profile.id}
               services={services}
+              lists={lists}
               onActivate={() => onChange({ activeProfileId: profile.id })}
               onPatch={(patch) => patchProfile(profile.id, patch)}
               onRemove={() => removeProfile(profile.id)}

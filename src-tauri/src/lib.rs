@@ -169,6 +169,7 @@ pub fn run() {
             commands::set_profile_key,
             commands::delete_profile_key,
             commands::list_models,
+            commands::model_scope,
             commands::ollama_status,
             commands::translate,
             commands::lookup,

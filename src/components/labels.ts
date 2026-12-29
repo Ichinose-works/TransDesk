@@ -1,3 +1,4 @@
+import { isOwnService } from "../models/catalog";
 import type { Effort, ModelProfile, Provider, TargetLang } from "../types";
 
 export const TARGET_OPTIONS: { value: TargetLang; short: string; long: string }[] = [
@@ -108,6 +109,11 @@ export function defaultProfiles(): ModelProfile[] {
     context: 0,
     hasKey: false
   }));
+}
+
+/** 云端三家没有密钥就用不了。 */
+export function lacksKey(profile: ModelProfile): boolean {
+  return !isOwnService(profile.provider) && !profile.hasKey;
 }
 
 export function profileLabel(profile: ModelProfile): string {

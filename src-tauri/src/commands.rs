@@ -21,7 +21,7 @@ use crate::{
     ocr,
     parse::{self, Entry, SpanExplanation},
     prompts,
-    providers::{self, decisions, ollama},
+    providers::{self, decisions, ollama, ModelInfo},
     secrets,
     settings::{self, Layout, Profile, Settings},
     AppState,
@@ -57,6 +57,12 @@ pub enum StreamEvent {
 pub struct TranslateDone {
     text: String,
     truncated: bool,
+}
+
+#[derive(Serialize)]
+pub struct ModelListing {
+    scope: String,
+    models: Vec<ModelInfo>,
 }
 
 #[tauri::command]
@@ -112,11 +118,22 @@ pub async fn delete_profile_key(state: State<'_, AppState>, profile_id: String) 
 }
 
 #[tauri::command]
-pub async fn list_models(state: State<'_, AppState>, profile: Profile) -> Result<Vec<String>, String> {
+pub async fn list_models(state: State<'_, AppState>, profile: Profile) -> Result<ModelListing, String> {
     let connection = providers::resolve(&profile, &state.service).map_err(message)?;
-    providers::list_models(&state.http, &connection)
+    let models = providers::list_models(&state.http, &connection)
         .await
-        .map_err(message)
+        .map_err(message)?;
+    Ok(ModelListing {
+        scope: providers::scope(&connection),
+        models,
+    })
+}
+
+/// 这个服务现在连的是哪个账号，不联网。界面据此判断本机存着的模型列表还能不能用。
+#[tauri::command]
+pub async fn model_scope(state: State<'_, AppState>, profile: Profile) -> Result<String, String> {
+    let connection = providers::resolve(&profile, &state.service).map_err(message)?;
+    Ok(providers::scope(&connection))
 }
 
 /// 看看 Ollama 开着没有、装了哪些模型、哪个正占着显存。

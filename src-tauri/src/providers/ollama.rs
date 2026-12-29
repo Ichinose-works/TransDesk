@@ -9,7 +9,7 @@ use reqwest::{Client, RequestBuilder};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{failure, require_model, Connection, Step};
+use super::{failure, require_model, Connection, ModelInfo, Step};
 use crate::{
     error::{AppError, AppResult},
     prompts::Prompt,
@@ -89,9 +89,14 @@ async fn running(http: &Client, connection: &Connection) -> AppResult<Value> {
     ask(http.get(format!("{}/api/ps", connection.base_url)), connection).await
 }
 
-pub async fn list_models(http: &Client, connection: &Connection) -> AppResult<Vec<String>> {
-    let installed = installed(&tags(http, connection).await?);
-    Ok(installed.into_iter().map(|model| model.name).collect())
+pub async fn list_models(http: &Client, connection: &Connection) -> AppResult<Vec<ModelInfo>> {
+    let tags = tags(http, connection).await?;
+    let models = items(&tags).map(|model| ModelInfo {
+        id: text(model, "name"),
+        text: completes(model),
+        ..ModelInfo::default()
+    });
+    Ok(models.collect())
 }
 
 pub async fn status(http: &Client, connection: &Connection) -> AppResult<Status> {
@@ -123,15 +128,16 @@ fn number(value: &Value, field: &str) -> u64 {
     value.get(field).and_then(Value::as_u64).unwrap_or_default()
 }
 
-/// 只留能生成文字的模型。旧版本的 Ollama 不说明能力，那就都留着。
+/// 能不能生成文字。旧版本的 Ollama 不说明能力，那就是不知道。
+fn completes(model: &Value) -> Option<bool> {
+    let abilities = model.get("capabilities").and_then(Value::as_array)?;
+    Some(abilities.iter().any(|ability| ability == "completion"))
+}
+
+/// 只留能生成文字的模型，不知道的也留着。
 fn installed(tags: &Value) -> Vec<Installed> {
     items(tags)
-        .filter(|model| {
-            model
-                .get("capabilities")
-                .and_then(Value::as_array)
-                .is_none_or(|abilities| abilities.iter().any(|ability| ability == "completion"))
-        })
+        .filter(|model| completes(model) != Some(false))
         .map(|model| Installed { name: text(model, "name"), size: number(model, "size") })
         .collect()
 }

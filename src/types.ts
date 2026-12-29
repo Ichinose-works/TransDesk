@@ -144,12 +144,35 @@ export interface Decision {
   label: string;
 }
 
-/** 设置面板要用到、但不属于“问模型”的那些操作。Demo 和桌面版各有一份实现。 */
+/** 服务列出来的一个模型。接口没说的留空。 */
+export interface ModelInfo {
+  /** 请求时原样发出去的名字。 */
+  id: string;
+  /** 给人看的名字。 */
+  name?: string | null;
+  /** 能不能生成文字。 */
+  text?: boolean | null;
+  /** 服务已经宣布要停用，以及停用的日期。 */
+  deprecated?: boolean;
+  retires?: string | null;
+  /** 发布时间，Unix 秒。 */
+  created?: number | null;
+}
+
+export interface ModelListing {
+  /** 这份列表是哪个账号的，见 modelScope。 */
+  scope: string;
+  models: ModelInfo[];
+}
+
+/** 设置面板和模型选择器要用到、但不属于“问模型”的那些操作。Demo 和桌面版各有一份实现。 */
 export interface SettingsServices {
   demo: boolean;
   saveKey(profileId: string, key: string): Promise<void>;
   deleteKey(profileId: string): Promise<void>;
-  listModels(profile: ModelProfile): Promise<string[]>;
+  listModels(profile: ModelProfile): Promise<ModelListing>;
+  /** 这个服务现在连的是哪个账号，不联网。地址或密钥变了，结果就变。 */
+  modelScope(profile: ModelProfile): Promise<string>;
   ollamaStatus(profile: ModelProfile): Promise<OllamaStatus>;
 }
 
