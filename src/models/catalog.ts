@@ -1,4 +1,4 @@
-import type { ModelInfo, Provider } from "../types";
+import type { ModelInfo, ModelProfile, Provider } from "../types";
 
 /**
  * 从服务返回的列表里挑出适合翻译的，其余收起。收起的仍能搜到、能选，请求用的 ID 一个字也不改。
@@ -57,6 +57,16 @@ const SNAPSHOT = /-(\d{4}-\d{2}-\d{2}|\d{8}|\d{2}-\d{4}|\d{2}-\d{2}|\d{4}|\d{3})
 
 const OPENAI_TEXT = /^(ft:)?(gpt-|o\d|chat)/;
 
+/**
+ * OpenAI 的 GPT 基本都有 Fast，只列价目表里没有 Fast 价的，微调的也没有。
+ * Claude 没有 Fast 的型号会直接报错，所以反过来只列有的。Claude Opus 5 的 Fast 要单独申请，不算。
+ * 2026-12-29 核对：
+ * https://developers.openai.com/api/docs/pricing
+ * https://platform.claude.com/docs/en/build-with-claude/fast-mode
+ */
+const OPENAI_NO_FAST = new Set(["gpt-5.5-pro", "gpt-5.4-pro", "gpt-5.4-nano", "gpt-5.2-pro", "chat-latest"]);
+const CLAUDE_FAST = new Set(["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]);
+
 export interface CatalogItem extends ModelInfo {
   /** 默认不列出来的原因；null 是正常列出。 */
   folded: string | null;
@@ -70,6 +80,17 @@ const plain = (id: string) => id.trim().replace(/^models\//, "");
 export function sameModel(a: string, b: string): boolean {
   const [left, right] = [plain(a), plain(b)];
   return left === right || `${left}:latest` === right || left === `${right}:latest`;
+}
+
+export function hasFast(provider: Provider, model: string): boolean {
+  const id = plain(model).toLowerCase().replace(SNAPSHOT, "");
+  if (provider === "openai") return !id.startsWith("ft:") && !OPENAI_NO_FAST.has(id);
+  return provider === "anthropic" && CLAUDE_FAST.has(id);
+}
+
+/** 这次请求要不要带 Fast。开着但型号没有的，按普通速度请求。 */
+export function usesFast(profile: ModelProfile): boolean {
+  return profile.fast && hasFast(profile.provider, profile.model);
 }
 
 function foldReason(model: ModelInfo, provider: Provider, ids: Set<string>): string | null {

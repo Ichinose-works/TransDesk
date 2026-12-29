@@ -9,6 +9,7 @@ const profile = (patch: Partial<ModelProfile> = {}): ModelProfile => ({
   baseUrl: "https://a.example/v1",
   model: "",
   effort: "default",
+  fast: false,
   connectionFile: "",
   keepAlive: "",
   context: 0,

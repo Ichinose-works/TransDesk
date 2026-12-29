@@ -32,6 +32,8 @@ pub struct Connection {
     pub base_url: String,
     pub model: String,
     pub effort: Effort,
+    /// 只有 OpenAI 和 Anthropic 用得上，见 Profile。
+    pub fast: bool,
     pub key: Option<String>,
     /// 下面两项只有 Ollama 用得上，见 Profile。
     pub keep_alive: String,
@@ -82,6 +84,7 @@ pub fn resolve(profile: &Profile, service: &str) -> AppResult<Connection> {
         base_url,
         model,
         effort: profile.effort,
+        fast: profile.fast,
         key: key
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty()),
@@ -261,7 +264,17 @@ pub async fn stream_text(
     mut on_text: impl FnMut(&str),
     cancel: &mut watch::Receiver<bool>,
 ) -> AppResult<Outcome> {
-    let send = async { AppResult::Ok(request(http, connection, prompt).await?.send().await?) };
+    let send = async {
+        let response = request(http, connection, prompt).await?.send().await?;
+        // Claude 的 Fast 限额和普通的分开算。用完或太忙时改按普通速度再发一次，译文不至于出不来。
+        // OpenAI 的两种共用限额，太忙时由服务端自己退回普通速度。
+        let fast = connection.fast && connection.provider == Provider::Anthropic;
+        if fast && matches!(response.status().as_u16(), 429 | 529) {
+            let standard = Connection { fast: false, ..connection.clone() };
+            return Ok(request(http, &standard, prompt).await?.send().await?);
+        }
+        AppResult::Ok(response)
+    };
     let mut response = tokio::select! {
         response = send => response?,
         _ = cancelled(cancel) => return Err(AppError::Cancelled),
@@ -409,6 +422,7 @@ pub(crate) mod testing {
             base_url: base_url.into(),
             model: model.into(),
             effort,
+            fast: false,
             key: Some("test-key".into()),
             keep_alive: String::new(),
             context: 0,
@@ -435,6 +449,10 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
 
     #[test]
     fn env_variables_in_paths_are_expanded() {
@@ -541,6 +559,44 @@ mod tests {
         let outcome = progress.finish().unwrap();
         assert_eq!((outcome.text.as_str(), outcome.truncated), ("你好", true));
         assert_eq!(seen, "你好");
+    }
+
+    #[tokio::test]
+    async fn claude_retries_at_standard_speed_when_fast_is_used_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut connection = testing::connection(Provider::Anthropic, "claude-opus-5-5", Effort::Low);
+        connection.base_url = format!("http://{}", listener.local_addr().unwrap());
+        connection.fast = true;
+        let server = std::thread::spawn(move || {
+            ["429 Too Many Requests", "200 OK"].map(|status| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let reply = r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"你好"}}"#;
+                write!(stream, "HTTP/1.1 {status}\r\nconnection: close\r\n\r\n{reply}\n\n").unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()["speed"].clone()
+            })
+        });
+
+        let http = Client::builder().no_proxy().build().unwrap();
+        let (_keep, mut cancel) = watch::channel(false);
+        let outcome = stream_text(&http, &connection, &testing::prompt(false), |_| {}, &mut cancel)
+            .await
+            .unwrap();
+        assert_eq!(outcome.text, "你好");
+        assert_eq!(server.join().unwrap(), [json!("fast"), Value::Null]);
     }
 
     #[test]
